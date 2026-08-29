@@ -1,52 +1,50 @@
-import { Controller, DefaultValuePipe, Get, ParseIntPipe, Query, UseGuards } from '@nestjs/common';
-import { Role } from '@prisma/client';
-import { AnalyticsService } from './analytics.service';
-import { Roles } from '../auth/decorators/roles.decorator';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { RolesGuard } from '../auth/guards/roles.guard';
+import {
+  Controller,
+  DefaultValuePipe,
+  Get,
+  ParseIntPipe,
+  Query,
+} from "@nestjs/common";
+import { Role } from "@prisma/client";
+import { AnalyticsService } from "./analytics.service";
+import { Roles } from "../auth/decorators/roles.decorator";
 
-@Controller('analytics')
-@UseGuards(JwtAuthGuard, RolesGuard)
+@Controller("analytics")
+@Roles(Role.ADMIN, Role.MANAGER)
 export class AnalyticsController {
   constructor(private readonly analyticsService: AnalyticsService) {}
 
-  @Get('monthly-sales')
-  @Roles(Role.ADMIN)
+  @Get("monthly-sales")
   async getMonthlySales() {
     return this.analyticsService.getMonthlySales();
   }
 
-  @Get('dashboard')
-  @Roles(Role.ADMIN, Role.STAFF)
+  @Get("dashboard")
   async getDashboard() {
     return this.analyticsService.getDashboardSummary();
   }
 
-  @Get('top-plants')
-  @Roles(Role.ADMIN)
+  @Get("top-plants")
   async getTopPlants() {
     return this.analyticsService.getTopPlants();
   }
 
-  @Get('vendors')
-  @Roles(Role.ADMIN)
+  @Get("vendors")
   async getVendorPerformance() {
     return this.analyticsService.getVendorPerformance();
   }
 
-  @Get('operational-report')
-  @Roles(Role.ADMIN, Role.STAFF)
+  @Get("operational-report")
   async getOperationalReport() {
     return this.analyticsService.getOperationalReport();
   }
 
-  @Get('insights')
-  @Roles(Role.ADMIN, Role.STAFF)
+  @Get("insights")
   async getOperationalInsights(
-    @Query('days', new DefaultValuePipe(7), ParseIntPipe) days: number,
-    @Query('lowStockThreshold', new DefaultValuePipe(5), ParseIntPipe)
+    @Query("days", new DefaultValuePipe(7), ParseIntPipe) days: number,
+    @Query("lowStockThreshold", new DefaultValuePipe(5), ParseIntPipe)
     lowStockThreshold: number,
-    @Query('largeBalanceThreshold', new DefaultValuePipe(1000), ParseIntPipe)
+    @Query("largeBalanceThreshold", new DefaultValuePipe(1000), ParseIntPipe)
     largeBalanceThreshold: number,
   ) {
     return this.analyticsService.getOperationalInsights(

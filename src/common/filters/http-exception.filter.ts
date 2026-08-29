@@ -5,9 +5,9 @@ import {
   HttpException,
   HttpStatus,
   Logger,
-} from '@nestjs/common';
-import { Response } from 'express';
-import { DomainErrorCode } from '../errors/domain-error';
+} from "@nestjs/common";
+import { Response } from "express";
+import { DomainErrorCode } from "../errors/domain-error";
 
 @Catch()
 export class HttpExceptionFilter implements ExceptionFilter {
@@ -25,7 +25,10 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const { code, message } = this.getErrorDetails(exception);
 
     if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
-      this.logger.error(message, exception instanceof Error ? exception.stack : undefined);
+      this.logger.error(
+        message,
+        exception instanceof Error ? exception.stack : undefined,
+      );
     }
 
     response.status(status).json({
@@ -39,14 +42,14 @@ export class HttpExceptionFilter implements ExceptionFilter {
     if (exception instanceof HttpException) {
       const exceptionResponse = exception.getResponse();
 
-      if (typeof exceptionResponse === 'string') {
+      if (typeof exceptionResponse === "string") {
         return {
           code: this.statusToCode(exception.getStatus()),
           message: exceptionResponse,
         };
       }
 
-      if (typeof exceptionResponse === 'object' && exceptionResponse !== null) {
+      if (typeof exceptionResponse === "object" && exceptionResponse !== null) {
         const body = exceptionResponse as {
           code?: string;
           message?: string | string[];
@@ -56,11 +59,11 @@ export class HttpExceptionFilter implements ExceptionFilter {
         if (Array.isArray(message)) {
           return {
             code: body.code ?? this.statusToCode(exception.getStatus()),
-            message: message.join(', '),
+            message: message.join(", "),
           };
         }
 
-        if (typeof message === 'string') {
+        if (typeof message === "string") {
           return {
             code: body.code ?? this.statusToCode(exception.getStatus()),
             message,
@@ -74,16 +77,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
       };
     }
 
-    if (exception instanceof Error) {
-      return {
-        code: 'INTERNAL_SERVER_ERROR',
-        message: exception.message,
-      };
-    }
-
     return {
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Internal server error',
+      code: "INTERNAL_SERVER_ERROR",
+      message: "Internal server error",
     };
   }
 
@@ -93,9 +89,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
     }
 
     if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
-      return 'INTERNAL_SERVER_ERROR';
+      return "INTERNAL_SERVER_ERROR";
     }
 
-    return 'REQUEST_FAILED';
+    return "REQUEST_FAILED";
   }
 }

@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Type } from "class-transformer";
 import {
   ArrayMinSize,
   IsArray,
@@ -9,8 +9,8 @@ import {
   IsPositive,
   IsString,
   ValidateNested,
-} from 'class-validator';
-import { PlantCondition } from '@prisma/client';
+} from "class-validator";
+import { PlantCondition } from "@prisma/client";
 
 export class CreateReturnItemDto {
   @IsString()

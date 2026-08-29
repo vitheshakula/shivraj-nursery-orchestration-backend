@@ -1,29 +1,33 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
 import {
   IdempotentOperationType,
   InventoryMovementType,
   Plant,
-} from '@prisma/client';
-import { PrismaService } from '../../config/prisma.service';
-import {
-  DomainError,
-  DomainErrorCode,
-} from '../../common/errors/domain-error';
-import { runIdempotent } from '../../common/idempotency/idempotency.util';
-import { AdjustStockDto } from './dto/adjust-stock.dto';
-import { CreatePlantDto } from './dto/create-plant.dto';
+} from "@prisma/client";
+import { PrismaService } from "../../config/prisma.service";
+import { DomainError, DomainErrorCode } from "../../common/errors/domain-error";
+import { runIdempotent } from "../../common/idempotency/idempotency.util";
+import { AdjustStockDto } from "./dto/adjust-stock.dto";
+import { CreatePlantDto } from "./dto/create-plant.dto";
 
 @Injectable()
 export class PlantsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async create(createPlantDto: CreatePlantDto): Promise<Plant> {
+  async create(
+    createPlantDto: CreatePlantDto,
+    actorId: string,
+  ): Promise<Plant> {
     const category = await this.prisma.category.findUnique({
       where: { id: createPlantDto.categoryId },
     });
 
     if (!category) {
-      throw new BadRequestException('Invalid categoryId provided');
+      throw new BadRequestException("Invalid categoryId provided");
     }
 
     const { initialStock = 0, ...plantData } = createPlantDto;
@@ -33,6 +37,8 @@ export class PlantsService {
         data: {
           ...plantData,
           currentStock: initialStock,
+          createdBy: actorId,
+          updatedBy: actorId,
         },
       });
 
@@ -42,7 +48,8 @@ export class PlantsService {
             itemId: plant.id,
             type: InventoryMovementType.PURCHASE,
             quantity: initialStock,
-            notes: 'Initial stock',
+            notes: "Initial stock",
+            createdBy: actorId,
           },
         });
       }
@@ -59,7 +66,7 @@ export class PlantsService {
     return this.prisma.plant.findMany({
       skip,
       take: safeLimit,
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: "desc" },
     });
   }
 
@@ -86,7 +93,7 @@ export class PlantsService {
         currentStock: true,
         updatedAt: true,
       },
-      orderBy: { name: 'asc' },
+      orderBy: { name: "asc" },
     });
   }
 
@@ -97,7 +104,7 @@ export class PlantsService {
           lte: Math.max(0, threshold),
         },
       },
-      orderBy: [{ currentStock: 'asc' }, { name: 'asc' }],
+      orderBy: [{ currentStock: "asc" }, { name: "asc" }],
     });
   }
 
@@ -105,7 +112,7 @@ export class PlantsService {
     return this.prisma.inventoryMovement.findMany({
       where: itemId ? { itemId } : undefined,
       take: Math.max(1, Math.min(limit, 500)),
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: "desc" },
       include: {
         plant: {
           select: {
@@ -120,11 +127,19 @@ export class PlantsService {
 
   async getDailyInventoryFlow() {
     const now = new Date();
-    const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const endOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const startOfDay = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+    );
+    const endOfDay = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() + 1,
+    );
 
     const movementGroups = await this.prisma.inventoryMovement.groupBy({
-      by: ['type'],
+      by: ["type"],
       where: {
         createdAt: {
           gte: startOfDay,
@@ -143,7 +158,7 @@ export class PlantsService {
     };
   }
 
-  async adjustStock(id: string, dto: AdjustStockDto) {
+  async adjustStock(id: string, dto: AdjustStockDto, actorId: string) {
     return this.prisma.$transaction(async (tx) =>
       runIdempotent(
         tx,
@@ -153,7 +168,7 @@ export class PlantsService {
           if (dto.quantity === 0) {
             throw new DomainError(
               DomainErrorCode.InvalidStockOperation,
-              'Adjustment quantity cannot be zero',
+              "Adjustment quantity cannot be zero",
             );
           }
 
@@ -175,6 +190,7 @@ export class PlantsService {
               currentStock: {
                 increment: dto.quantity,
               },
+              updatedBy: actorId,
             },
           });
 
@@ -190,13 +206,13 @@ export class PlantsService {
             ) {
               throw new DomainError(
                 DomainErrorCode.StaleInventoryState,
-                'Inventory changed since the request was prepared',
+                "Inventory changed since the request was prepared",
               );
             }
 
             throw new DomainError(
               DomainErrorCode.InsufficientStock,
-              'Adjustment would make stock negative',
+              "Adjustment would make stock negative",
             );
           }
 
@@ -213,6 +229,7 @@ export class PlantsService {
                   : InventoryMovementType.ADJUSTMENT,
               quantity: dto.quantity,
               notes: dto.reason,
+              createdBy: actorId,
             },
           });
 

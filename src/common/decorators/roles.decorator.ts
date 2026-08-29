@@ -1,1 +1,4 @@
-export { ROLES_KEY, Roles } from '../../modules/auth/decorators/roles.decorator';
+export {
+  ROLES_KEY,
+  Roles,
+} from "../../modules/auth/decorators/roles.decorator";

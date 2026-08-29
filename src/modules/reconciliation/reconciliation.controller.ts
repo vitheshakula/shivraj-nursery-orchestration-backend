@@ -1,34 +1,37 @@
-import { Controller, DefaultValuePipe, Get, ParseIntPipe, Query, UseGuards } from '@nestjs/common';
-import { Role } from '@prisma/client';
-import { Roles } from '../auth/decorators/roles.decorator';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { RolesGuard } from '../auth/guards/roles.guard';
-import { ReconciliationService } from './reconciliation.service';
+import {
+  Controller,
+  DefaultValuePipe,
+  Get,
+  ParseIntPipe,
+  Query,
+} from "@nestjs/common";
+import { Role } from "@prisma/client";
+import { Roles } from "../auth/decorators/roles.decorator";
+import { ReconciliationService } from "./reconciliation.service";
 
-@Controller('reconciliation')
-@UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(Role.ADMIN)
+@Controller("reconciliation")
+@Roles(Role.ADMIN, Role.MANAGER)
 export class ReconciliationController {
   constructor(private readonly reconciliationService: ReconciliationService) {}
 
-  @Get('summary')
+  @Get("summary")
   async getSummary() {
     return this.reconciliationService.getSummary();
   }
 
-  @Get('stock')
+  @Get("stock")
   async getStockReconciliation() {
     return this.reconciliationService.getStockReconciliation();
   }
 
-  @Get('balances')
+  @Get("balances")
   async getBalanceReconciliation() {
     return this.reconciliationService.getBalanceReconciliation();
   }
 
-  @Get('adjustments')
+  @Get("adjustments")
   async getAdjustmentHistory(
-    @Query('limit', new DefaultValuePipe(100), ParseIntPipe) limit: number,
+    @Query("limit", new DefaultValuePipe(100), ParseIntPipe) limit: number,
   ) {
     return this.reconciliationService.getAdjustmentHistory(limit);
   }

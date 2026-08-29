@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, UseGuards } from "@nestjs/common";
+import { Body, Controller, Get, Param, Post } from "@nestjs/common";
 import { Role } from "@prisma/client";
 import { SessionsService } from "./sessions.service";
 import { StartSessionDto } from "./dto/start-session.dto";
@@ -6,12 +6,11 @@ import { IssueItemsDto } from "./dto/issue-items.dto";
 import { ReturnItemsDto } from "./dto/return-items.dto";
 import { Roles } from "../auth/decorators/roles.decorator";
 import { CloseSessionDto } from "./dto/close-session.dto";
-import { JwtAuthGuard } from "../auth/guards/jwt-auth.guard";
-import { RolesGuard } from "../auth/guards/roles.guard";
+import { CurrentUser } from "../../common/decorators/current-user.decorator";
+import { AuthenticatedUser } from "../../common/auth/authenticated-user";
 
 @Controller("sessions")
-@UseGuards(JwtAuthGuard, RolesGuard)
-@Roles(Role.ADMIN, Role.STAFF)
+@Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
 export class SessionsController {
   constructor(private readonly sessionsService: SessionsService) {}
 
@@ -21,18 +20,29 @@ export class SessionsController {
   }
 
   @Post("start")
-  async start(@Body() dto: StartSessionDto) {
-    return this.sessionsService.startSession(dto);
+  async start(
+    @Body() dto: StartSessionDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.sessionsService.startSession(dto, actor.id);
   }
 
   @Post(":id/issue")
-  async issue(@Param("id") id: string, @Body() dto: IssueItemsDto) {
-    return this.sessionsService.issueItems(id, dto);
+  async issue(
+    @Param("id") id: string,
+    @Body() dto: IssueItemsDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.sessionsService.issueItems(id, dto, actor.id);
   }
 
   @Post(":id/return")
-  async return(@Param("id") id: string, @Body() dto: ReturnItemsDto) {
-    return this.sessionsService.returnItems(id, dto);
+  async return(
+    @Param("id") id: string,
+    @Body() dto: ReturnItemsDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.sessionsService.returnItems(id, dto, actor.id);
   }
 
   @Get(":id/summary")
@@ -41,7 +51,11 @@ export class SessionsController {
   }
 
   @Post(":id/close")
-  async close(@Param("id") id: string, @Body() dto: CloseSessionDto) {
-    return this.sessionsService.closeSession(id, dto);
+  async close(
+    @Param("id") id: string,
+    @Body() dto: CloseSessionDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.sessionsService.closeSession(id, dto, actor.id);
   }
 }

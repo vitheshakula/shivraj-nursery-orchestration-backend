@@ -1,8 +1,4 @@
-import {
-  Injectable,
-  Logger,
-  NotFoundException,
-} from "@nestjs/common";
+import { Injectable, Logger, NotFoundException } from "@nestjs/common";
 import {
   IdempotentOperationType,
   InventoryMovementType,
@@ -11,10 +7,7 @@ import {
   SessionStatus,
 } from "@prisma/client";
 import { PrismaService } from "../../config/prisma.service";
-import {
-  DomainError,
-  DomainErrorCode,
-} from "../../common/errors/domain-error";
+import { DomainError, DomainErrorCode } from "../../common/errors/domain-error";
 import { runIdempotent } from "../../common/idempotency/idempotency.util";
 import { CloseSessionDto } from "./dto/close-session.dto";
 import { IssueItemsDto } from "./dto/issue-items.dto";
@@ -72,7 +65,7 @@ export class SessionsService {
     });
   }
 
-  async startSession(data: StartSessionDto) {
+  async startSession(data: StartSessionDto, actorId: string) {
     const vendor = await this.prisma.vendor.findUnique({
       where: { id: data.vendorId },
     });
@@ -93,6 +86,7 @@ export class SessionsService {
       data: {
         vendorId: data.vendorId,
         status: SessionStatus.ACTIVE,
+        createdBy: actorId,
       },
     });
 
@@ -103,152 +97,160 @@ export class SessionsService {
     return session;
   }
 
-  async issueItems(sessionId: string, dto: IssueItemsDto) {
+  async issueItems(sessionId: string, dto: IssueItemsDto, actorId: string) {
     return this.prisma.$transaction(async (tx) =>
       runIdempotent(
         tx,
         IdempotentOperationType.ISSUE_ITEMS,
         dto.requestId,
         async () => {
-      await this.ensureSessionCanMutate(tx, sessionId);
-      const requestedQuantityByPlant = this.groupQuantitiesByPlant(dto.items);
-      const plantIds = Object.keys(requestedQuantityByPlant);
-      const expectedStockByPlant = this.groupExpectedStockByPlant(dto.items);
+          await this.ensureSessionCanMutate(tx, sessionId);
+          const requestedQuantityByPlant = this.groupQuantitiesByPlant(
+            dto.items,
+          );
+          const plantIds = Object.keys(requestedQuantityByPlant);
+          const expectedStockByPlant = this.groupExpectedStockByPlant(
+            dto.items,
+          );
 
-      await this.ensurePlantsExist(tx, plantIds);
-      await this.decrementStockForIssue(
-        tx,
-        requestedQuantityByPlant,
-        expectedStockByPlant,
-      );
+          await this.ensurePlantsExist(tx, plantIds);
+          await this.decrementStockForIssue(
+            tx,
+            requestedQuantityByPlant,
+            expectedStockByPlant,
+          );
 
-      const createData = dto.items.map((item) => ({
-        sessionId,
-        plantId: item.plantId,
-        quantity: item.quantity,
-      }));
-
-      await tx.issueItem.createMany({ data: createData });
-      await tx.inventoryMovement.createMany({
-        data: Object.entries(requestedQuantityByPlant).map(
-          ([plantId, quantity]) => ({
-            itemId: plantId,
+          const createData = dto.items.map((item) => ({
             sessionId,
-            type: InventoryMovementType.ISSUE_OUT,
-            quantity: -quantity,
-            notes: `Issued in session ${sessionId}`,
-          }),
-        ),
-      });
+            plantId: item.plantId,
+            quantity: item.quantity,
+            createdBy: actorId,
+          }));
 
-      return {
-        sessionId,
-        issuedItemsCount: dto.items.length,
-        totalIssuedQuantity: Object.values(requestedQuantityByPlant).reduce(
-          (sum, quantity) => sum + quantity,
-          0,
-        ),
-      };
+          await tx.issueItem.createMany({ data: createData });
+          await tx.inventoryMovement.createMany({
+            data: Object.entries(requestedQuantityByPlant).map(
+              ([plantId, quantity]) => ({
+                itemId: plantId,
+                sessionId,
+                type: InventoryMovementType.ISSUE_OUT,
+                quantity: -quantity,
+                notes: `Issued in session ${sessionId}`,
+                createdBy: actorId,
+              }),
+            ),
+          });
+
+          return {
+            sessionId,
+            issuedItemsCount: dto.items.length,
+            totalIssuedQuantity: Object.values(requestedQuantityByPlant).reduce(
+              (sum, quantity) => sum + quantity,
+              0,
+            ),
+          };
         },
       ),
     );
   }
 
-  async returnItems(sessionId: string, dto: ReturnItemsDto) {
+  async returnItems(sessionId: string, dto: ReturnItemsDto, actorId: string) {
     return this.prisma.$transaction(async (tx) =>
       runIdempotent(
         tx,
         IdempotentOperationType.RETURN_ITEMS,
         dto.requestId,
         async () => {
-      await this.ensureSessionCanMutate(tx, sessionId);
-      const requestedReturnByPlant = this.groupQuantitiesByPlant(dto.items);
-      const plantIds = Object.keys(requestedReturnByPlant);
+          await this.ensureSessionCanMutate(tx, sessionId);
+          const requestedReturnByPlant = this.groupQuantitiesByPlant(dto.items);
+          const plantIds = Object.keys(requestedReturnByPlant);
 
-      await this.ensurePlantsExist(tx, plantIds);
+          await this.ensurePlantsExist(tx, plantIds);
 
-      const issueItems = await tx.issueItem.findMany({
-        where: { sessionId, plantId: { in: plantIds } },
-      });
+          const issueItems = await tx.issueItem.findMany({
+            where: { sessionId, plantId: { in: plantIds } },
+          });
 
-      const returnItems = await tx.returnItem.findMany({
-        where: { sessionId, plantId: { in: plantIds } },
-      });
+          const returnItems = await tx.returnItem.findMany({
+            where: { sessionId, plantId: { in: plantIds } },
+          });
 
-      const issuedQuantityByPlant = issueItems.reduce<Record<string, number>>(
-        (acc, item) => {
-          acc[item.plantId] = (acc[item.plantId] ?? 0) + item.quantity;
-          return acc;
-        },
-        {},
-      );
+          const issuedQuantityByPlant = issueItems.reduce<
+            Record<string, number>
+          >((acc, item) => {
+            acc[item.plantId] = (acc[item.plantId] ?? 0) + item.quantity;
+            return acc;
+          }, {});
 
-      const returnedQuantityByPlant = returnItems.reduce<Record<string, number>>(
-        (acc, item) => {
-          acc[item.plantId] = (acc[item.plantId] ?? 0) + item.quantity;
-          return acc;
-        },
-        {},
-      );
+          const returnedQuantityByPlant = returnItems.reduce<
+            Record<string, number>
+          >((acc, item) => {
+            acc[item.plantId] = (acc[item.plantId] ?? 0) + item.quantity;
+            return acc;
+          }, {});
 
-      for (const plantId of Object.keys(requestedReturnByPlant)) {
-        const issued = issuedQuantityByPlant[plantId] ?? 0;
-        const alreadyReturned = returnedQuantityByPlant[plantId] ?? 0;
-        const requested = requestedReturnByPlant[plantId];
+          for (const plantId of Object.keys(requestedReturnByPlant)) {
+            const issued = issuedQuantityByPlant[plantId] ?? 0;
+            const alreadyReturned = returnedQuantityByPlant[plantId] ?? 0;
+            const requested = requestedReturnByPlant[plantId];
 
-        if (issued === 0) {
-          throw new DomainError(
-            DomainErrorCode.InvalidReturnQuantity,
-            `No issued quantity found for plant ${plantId}`,
-          );
-        }
+            if (issued === 0) {
+              throw new DomainError(
+                DomainErrorCode.InvalidReturnQuantity,
+                `No issued quantity found for plant ${plantId}`,
+              );
+            }
 
-        if (alreadyReturned + requested > issued) {
-          throw new DomainError(
-            DomainErrorCode.InvalidReturnQuantity,
-            `Return quantity for plant ${plantId} exceeds issued quantity`,
-          );
-        }
-      }
+            if (alreadyReturned + requested > issued) {
+              throw new DomainError(
+                DomainErrorCode.InvalidReturnQuantity,
+                `Return quantity for plant ${plantId} exceeds issued quantity`,
+              );
+            }
+          }
 
-      const createData = dto.items.map((item) => ({
-        sessionId,
-        plantId: item.plantId,
-        quantity: item.quantity,
-        condition: item.condition,
-      }));
-
-      await tx.returnItem.createMany({ data: createData });
-      for (const [plantId, quantity] of Object.entries(requestedReturnByPlant)) {
-        await tx.plant.update({
-          where: { id: plantId },
-          data: {
-            currentStock: {
-              increment: quantity,
-            },
-          },
-        });
-      }
-      await tx.inventoryMovement.createMany({
-        data: Object.entries(requestedReturnByPlant).map(
-          ([plantId, quantity]) => ({
-            itemId: plantId,
+          const createData = dto.items.map((item) => ({
             sessionId,
-            type: InventoryMovementType.RETURN_IN,
-            quantity,
-            notes: `Returned in session ${sessionId}`,
-          }),
-        ),
-      });
+            plantId: item.plantId,
+            quantity: item.quantity,
+            condition: item.condition,
+            createdBy: actorId,
+          }));
 
-      return {
-        sessionId,
-        returnedItemsCount: dto.items.length,
-        totalReturnedQuantity: Object.values(requestedReturnByPlant).reduce(
-          (sum, quantity) => sum + quantity,
-          0,
-        ),
-      };
+          await tx.returnItem.createMany({ data: createData });
+          for (const [plantId, quantity] of Object.entries(
+            requestedReturnByPlant,
+          )) {
+            await tx.plant.update({
+              where: { id: plantId },
+              data: {
+                currentStock: {
+                  increment: quantity,
+                },
+              },
+            });
+          }
+          await tx.inventoryMovement.createMany({
+            data: Object.entries(requestedReturnByPlant).map(
+              ([plantId, quantity]) => ({
+                itemId: plantId,
+                sessionId,
+                type: InventoryMovementType.RETURN_IN,
+                quantity,
+                notes: `Returned in session ${sessionId}`,
+                createdBy: actorId,
+              }),
+            ),
+          });
+
+          return {
+            sessionId,
+            returnedItemsCount: dto.items.length,
+            totalReturnedQuantity: Object.values(requestedReturnByPlant).reduce(
+              (sum, quantity) => sum + quantity,
+              0,
+            ),
+          };
         },
       ),
     );
@@ -258,59 +260,61 @@ export class SessionsService {
     return this.buildSessionSummary(this.prisma, sessionId);
   }
 
-  async closeSession(sessionId: string, dto: CloseSessionDto = {}) {
+  async closeSession(sessionId: string, dto: CloseSessionDto, actorId: string) {
     const result = await this.prisma.$transaction(async (tx) =>
       runIdempotent(
         tx,
         IdempotentOperationType.SESSION_CLOSE,
         dto.requestId,
         async () => {
-      const session = await tx.session.findUnique({
-        where: { id: sessionId },
-      });
+          const session = await tx.session.findUnique({
+            where: { id: sessionId },
+          });
 
-      if (!session) {
-        throw new NotFoundException("Session not found");
-      }
+          if (!session) {
+            throw new NotFoundException("Session not found");
+          }
 
-      this.assertTransitionAllowed(session.status, SessionStatus.CLOSED);
+          this.assertTransitionAllowed(session.status, SessionStatus.CLOSED);
 
-      const summary = await this.buildSessionSummary(tx, sessionId);
-      const closedAt = new Date();
+          const summary = await this.buildSessionSummary(tx, sessionId);
+          const closedAt = new Date();
 
-      const updatedSession = await tx.session.update({
-        where: { id: sessionId },
-        data: {
-          status: SessionStatus.CLOSED,
-          closedAt,
-        },
-      });
+          const updatedSession = await tx.session.update({
+            where: { id: sessionId },
+            data: {
+              status: SessionStatus.CLOSED,
+              closedAt,
+              closedBy: actorId,
+            },
+          });
 
-      await tx.ledgerEntry.create({
-        data: {
-          vendorId: session.vendorId,
-          sessionId,
-          type: LedgerEntryType.SESSION_DUE,
-          amount: summary.totalBill,
-          notes: `Session ${sessionId} closed`,
-        },
-      });
+          await tx.ledgerEntry.create({
+            data: {
+              vendorId: session.vendorId,
+              sessionId,
+              type: LedgerEntryType.SESSION_DUE,
+              amount: summary.totalBill,
+              notes: `Session ${sessionId} closed`,
+              createdBy: actorId,
+            },
+          });
 
-      const updatedVendor = await tx.vendor.update({
-        where: { id: session.vendorId },
-        data: {
-          balance: {
-            increment: summary.totalBill,
-          },
-        },
-      });
+          const updatedVendor = await tx.vendor.update({
+            where: { id: session.vendorId },
+            data: {
+              balance: {
+                increment: summary.totalBill,
+              },
+            },
+          });
 
-      return {
-        updatedSession,
-        updatedVendor,
-        summary,
-        vendorId: session.vendorId,
-      };
+          return {
+            updatedSession,
+            updatedVendor,
+            summary,
+            vendorId: session.vendorId,
+          };
         },
       ),
     );
@@ -508,7 +512,9 @@ export class SessionsService {
     requestedQuantityByPlant: Record<string, number>,
     expectedStockByPlant: Record<string, number>,
   ) {
-    for (const [plantId, quantity] of Object.entries(requestedQuantityByPlant)) {
+    for (const [plantId, quantity] of Object.entries(
+      requestedQuantityByPlant,
+    )) {
       const guards = [
         { currentStock: { gte: quantity } },
         ...(expectedStockByPlant[plantId] === undefined

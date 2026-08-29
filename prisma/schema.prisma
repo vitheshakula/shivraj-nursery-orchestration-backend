@@ -8,13 +8,31 @@ datasource db {
 }
 
 model User {
-  id        String   @id @default(uuid())
-  name      String
-  email     String   @unique
-  password  String
-  role      Role
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id           String     @id @default(uuid())
+  name         String
+  email        String     @unique
+  password     String
+  role         Role
+  status       UserStatus @default(ACTIVE)
+  lastLoginAt  DateTime?
+  lastActiveAt DateTime?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  createdVendors            Vendor[]            @relation("VendorCreatedBy")
+  updatedVendors            Vendor[]            @relation("VendorUpdatedBy")
+  createdCategories         Category[]          @relation("CategoryCreatedBy")
+  createdPlants             Plant[]             @relation("PlantCreatedBy")
+  updatedPlants             Plant[]             @relation("PlantUpdatedBy")
+  createdSessions           Session[]           @relation("SessionCreatedBy")
+  closedSessions            Session[]           @relation("SessionClosedBy")
+  createdIssueItems         IssueItem[]         @relation("IssueItemCreatedBy")
+  createdReturnItems        ReturnItem[]        @relation("ReturnItemCreatedBy")
+  createdPayments           Payment[]           @relation("PaymentCreatedBy")
+  createdLedgerEntries      LedgerEntry[]       @relation("LedgerEntryCreatedBy")
+  createdInventoryMovements InventoryMovement[] @relation("InventoryMovementCreatedBy")
+  assignedEnquiries         Enquiry[]           @relation("EnquiryAssignedTo")
+  handledEnquiries          Enquiry[]           @relation("EnquiryHandledBy")
 }
 
 model Vendor {
@@ -24,18 +42,30 @@ model Vendor {
   balance   Float    @default(0)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  createdBy String?
+  updatedBy String?
 
   sessions      Session[]
   payments      Payment[]
   ledgerEntries LedgerEntry[]
+  creator       User?         @relation("VendorCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  updater       User?         @relation("VendorUpdatedBy", fields: [updatedBy], references: [id], onDelete: SetNull)
+
+  @@index([createdBy])
+  @@index([updatedBy])
 }
 
 model Category {
-  id     String  @id @default(uuid())
-  name   String  @unique
+  id        String   @id @default(uuid())
+  name      String   @unique
+  createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  createdBy String?
 
-  plants Plant[]
+  plants  Plant[]
+  creator User?   @relation("CategoryCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+
+  @@index([createdBy])
 }
 
 model Plant {
@@ -47,12 +77,20 @@ model Plant {
   currentStock Int      @default(0)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+  createdBy    String?
+  updatedBy    String?
 
-  category Category @relation(fields: [categoryId], references: [id])
+  category      Category            @relation(fields: [categoryId], references: [id])
+  creator       User?               @relation("PlantCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  updater       User?               @relation("PlantUpdatedBy", fields: [updatedBy], references: [id], onDelete: SetNull)
+  publicProfile PublicPlantProfile?
 
   issueItems         IssueItem[]
   returnItems        ReturnItem[]
   inventoryMovements InventoryMovement[]
+
+  @@index([createdBy])
+  @@index([updatedBy])
 }
 
 model Session {
@@ -66,13 +104,18 @@ model Session {
   createdBy String?
   closedBy  String?
 
-  vendor Vendor @relation(fields: [vendorId], references: [id])
+  vendor  Vendor @relation(fields: [vendorId], references: [id])
+  creator User?  @relation("SessionCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  closer  User?  @relation("SessionClosedBy", fields: [closedBy], references: [id], onDelete: SetNull)
 
-  issueItems    IssueItem[]
-  returnItems   ReturnItem[]
-  payments      Payment[]
-  ledgerEntries LedgerEntry[]
+  issueItems         IssueItem[]
+  returnItems        ReturnItem[]
+  payments           Payment[]
+  ledgerEntries      LedgerEntry[]
   inventoryMovements InventoryMovement[]
+
+  @@index([createdBy])
+  @@index([closedBy])
 }
 
 model IssueItem {
@@ -83,37 +126,49 @@ model IssueItem {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   notes     String?
+  createdBy String?
 
   session Session @relation(fields: [sessionId], references: [id])
   plant   Plant   @relation(fields: [plantId], references: [id])
+  creator User?   @relation("IssueItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+
+  @@index([createdBy])
 }
 
 model ReturnItem {
-  id        String   @id @default(uuid())
+  id        String         @id @default(uuid())
   sessionId String
   plantId   String
   quantity  Int
   condition PlantCondition
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
   notes     String?
+  createdBy String?
 
   session Session @relation(fields: [sessionId], references: [id])
   plant   Plant   @relation(fields: [plantId], references: [id])
+  creator User?   @relation("ReturnItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+
+  @@index([createdBy])
 }
 
 model Payment {
-  id        String   @id @default(uuid())
+  id        String      @id @default(uuid())
   vendorId  String
   sessionId String?
   amount    Float
   mode      PaymentMode
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
   notes     String?
+  createdBy String?
 
-  vendor  Vendor  @relation(fields: [vendorId], references: [id])
+  vendor  Vendor   @relation(fields: [vendorId], references: [id])
   session Session? @relation(fields: [sessionId], references: [id])
+  creator User?    @relation("PaymentCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+
+  @@index([createdBy])
 }
 
 model LedgerEntry {
@@ -128,10 +183,12 @@ model LedgerEntry {
 
   vendor  Vendor   @relation(fields: [vendorId], references: [id])
   session Session? @relation(fields: [sessionId], references: [id])
+  creator User?    @relation("LedgerEntryCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
 
   @@index([vendorId, createdAt])
   @@index([sessionId])
   @@index([type, createdAt])
+  @@index([createdBy])
 }
 
 model InventoryMovement {
@@ -146,10 +203,131 @@ model InventoryMovement {
 
   plant   Plant    @relation(fields: [itemId], references: [id])
   session Session? @relation(fields: [sessionId], references: [id])
+  creator User?    @relation("InventoryMovementCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
 
   @@index([itemId, createdAt])
   @@index([sessionId])
   @@index([type, createdAt])
+  @@index([createdBy])
+}
+
+model PublicPlantProfile {
+  id                String    @id @default(uuid())
+  plantId           String    @unique
+  slug              String    @unique
+  botanicalName     String?
+  shortDescription  String?
+  description       String?
+  careInformation   String?
+  featured          Boolean   @default(false)
+  published         Boolean   @default(false)
+  retailVisible     Boolean   @default(true)
+  bulkVisible       Boolean   @default(false)
+  availabilityLabel String?
+  seoTitle          String?
+  seoDescription    String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  publishedAt       DateTime?
+
+  plant Plant        @relation(fields: [plantId], references: [id], onDelete: Cascade)
+  media MediaAsset[] @relation("PublicPlantMedia")
+
+  @@index([published, featured])
+}
+
+model Product {
+  id               String    @id @default(uuid())
+  slug             String    @unique
+  name             String
+  shortDescription String?
+  description      String?
+  featured         Boolean   @default(false)
+  published        Boolean   @default(false)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  publishedAt      DateTime?
+
+  media MediaAsset[] @relation("ProductMedia")
+
+  @@index([published, featured])
+}
+
+model GardeningService {
+  id               String    @id @default(uuid())
+  slug             String    @unique
+  name             String
+  shortDescription String?
+  description      String?
+  featured         Boolean   @default(false)
+  published        Boolean   @default(false)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  publishedAt      DateTime?
+
+  media MediaAsset[] @relation("GardeningServiceMedia")
+
+  @@index([published, featured])
+}
+
+model SiteSettings {
+  id             String   @id @default("default")
+  siteName       String
+  tagline        String?
+  phone          String?
+  email          String?
+  address        String?
+  seoTitle       String?
+  seoDescription String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model MediaAsset {
+  id        String   @id @default(uuid())
+  url       String
+  altText   String?
+  caption   String?
+  mimeType  String?
+  width     Int?
+  height    Int?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  publicPlantProfiles PublicPlantProfile[] @relation("PublicPlantMedia")
+  products            Product[]            @relation("ProductMedia")
+  gardeningServices   GardeningService[]   @relation("GardeningServiceMedia")
+}
+
+model Enquiry {
+  id               String        @id @default(uuid())
+  type             EnquiryType
+  status           EnquiryStatus @default(NEW)
+  name             String
+  email            String
+  phone            String
+  enquiryType      String?
+  subject          String?
+  message          String?
+  company          String?
+  customerType     String?
+  requirement      String?
+  approxQuantity   String?
+  deliveryLocation String?
+  requiredDate     String?
+  notes            String?
+  assignedToId     String?
+  handledById      String?
+  handledAt        DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  assignedTo User? @relation("EnquiryAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+  handledBy  User? @relation("EnquiryHandledBy", fields: [handledById], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([assignedToId])
+  @@index([handledById])
 }
 
 model IdempotencyRecord {
@@ -165,7 +343,25 @@ model IdempotencyRecord {
 
 enum Role {
   ADMIN
+  MANAGER
   STAFF
+}
+
+enum UserStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum EnquiryType {
+  CONTACT
+  BULK_ORDER
+}
+
+enum EnquiryStatus {
+  NEW
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
 }
 
 enum SessionStatus {

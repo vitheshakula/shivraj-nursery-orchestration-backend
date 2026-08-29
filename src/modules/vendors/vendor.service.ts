@@ -1,22 +1,29 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { PrismaService } from '../../config/prisma.service';
-import { CreateVendorDto } from './dto/create-vendor.dto';
-import { UpdateVendorDto } from './dto/update-vendor.dto';
-import { Vendor } from '@prisma/client';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
+import { PrismaService } from "../../config/prisma.service";
+import { CreateVendorDto } from "./dto/create-vendor.dto";
+import { UpdateVendorDto } from "./dto/update-vendor.dto";
+import { Vendor } from "@prisma/client";
 
 @Injectable()
 export class VendorService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async create(createVendorDto: CreateVendorDto): Promise<Vendor> {
+  async create(
+    createVendorDto: CreateVendorDto,
+    actorId: string,
+  ): Promise<Vendor> {
     return this.prisma.vendor.create({
-      data: createVendorDto,
+      data: { ...createVendorDto, createdBy: actorId, updatedBy: actorId },
     });
   }
 
   async findAll(): Promise<Vendor[]> {
     return this.prisma.vendor.findMany({
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: "desc" },
     });
   }
 
@@ -32,12 +39,16 @@ export class VendorService {
     return vendor;
   }
 
-  async update(id: string, updateVendorDto: UpdateVendorDto): Promise<Vendor> {
+  async update(
+    id: string,
+    updateVendorDto: UpdateVendorDto,
+    actorId: string,
+  ): Promise<Vendor> {
     await this.findOne(id);
 
     return this.prisma.vendor.update({
       where: { id },
-      data: updateVendorDto,
+      data: { ...updateVendorDto, updatedBy: actorId },
     });
   }
 
@@ -50,7 +61,9 @@ export class VendorService {
     ]);
 
     if (sessionCount > 0 || paymentCount > 0) {
-      throw new BadRequestException('Vendor with session or payment history cannot be deleted');
+      throw new BadRequestException(
+        "Vendor with session or payment history cannot be deleted",
+      );
     }
 
     await this.prisma.vendor.delete({
@@ -68,7 +81,7 @@ export class VendorService {
 
     const sessions = await this.prisma.session.findMany({
       where: { vendorId },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: "desc" },
       include: {
         issueItems: {
           include: {
@@ -96,17 +109,28 @@ export class VendorService {
         return acc;
       }, {});
 
-      const returnedByPlant = session.returnItems.reduce<Record<string, number>>((acc, item) => {
+      const returnedByPlant = session.returnItems.reduce<
+        Record<string, number>
+      >((acc, item) => {
         acc[item.plantId] = (acc[item.plantId] ?? 0) + item.quantity;
         return acc;
       }, {});
 
-      const totalIssued = session.issueItems.reduce((sum, item) => sum + item.quantity, 0);
-      const totalReturned = session.returnItems.reduce((sum, item) => sum + item.quantity, 0);
+      const totalIssued = session.issueItems.reduce(
+        (sum, item) => sum + item.quantity,
+        0,
+      );
+      const totalReturned = session.returnItems.reduce(
+        (sum, item) => sum + item.quantity,
+        0,
+      );
       const totalBill = Object.entries(issuedByPlant).reduce((sum, entry) => {
         const plantId = entry[0];
         const issued = entry[1];
-        const sold = Math.max(issued.quantity - (returnedByPlant[plantId] ?? 0), 0);
+        const sold = Math.max(
+          issued.quantity - (returnedByPlant[plantId] ?? 0),
+          0,
+        );
         return sum + sold * issued.vendorPrice;
       }, 0);
 
@@ -138,7 +162,7 @@ export class VendorService {
           },
         },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: "desc" },
       take: Math.max(1, Math.min(limit, 500)),
     });
   }
@@ -148,7 +172,7 @@ export class VendorService {
 
     return this.prisma.payment.findMany({
       where: { vendorId },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: "desc" },
       take: Math.max(1, Math.min(limit, 500)),
     });
   }
