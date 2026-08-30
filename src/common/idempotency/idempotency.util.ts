@@ -1,7 +1,7 @@
-import { randomUUID } from 'crypto';
-import { HttpStatus } from '@nestjs/common';
-import { IdempotentOperationType, Prisma } from '@prisma/client';
-import { DomainError, DomainErrorCode } from '../errors/domain-error';
+import { randomUUID } from "crypto";
+import { HttpStatus } from "@nestjs/common";
+import { IdempotentOperationType, Prisma } from "@prisma/client";
+import { DomainError, DomainErrorCode } from "../errors/domain-error";
 
 type TxClient = Prisma.TransactionClient;
 
@@ -15,32 +15,30 @@ export async function runIdempotent<T extends object>(
     return callback();
   }
 
-  try {
-    await tx.idempotencyRecord.create({
-      data: {
-        requestId,
-        operation,
-      },
-    });
-  } catch (error) {
-    if (isUniqueConstraintError(error)) {
-      const existing = await tx.idempotencyRecord.findUnique({
-        where: { requestId },
-      });
+  await acquireRequestLock(tx, requestId);
 
-      if (existing?.response) {
-        return existing.response as T;
-      }
+  const existing = await tx.idempotencyRecord.findUnique({
+    where: { requestId },
+  });
 
-      throw new DomainError(
-        DomainErrorCode.DuplicateRequest,
-        'Request is already being processed',
-        HttpStatus.CONFLICT,
-      );
-    }
-
-    throw error;
+  if (existing?.response) {
+    return existing.response as T;
   }
+
+  if (existing) {
+    throw new DomainError(
+      DomainErrorCode.DuplicateRequest,
+      "Request is already being processed",
+      HttpStatus.CONFLICT,
+    );
+  }
+
+  await tx.idempotencyRecord.create({
+    data: {
+      requestId,
+      operation,
+    },
+  });
 
   const response = await callback();
 
@@ -54,13 +52,16 @@ export async function runIdempotent<T extends object>(
   return response;
 }
 
-export function createOperationId() {
-  return randomUUID();
+async function acquireRequestLock(tx: TxClient, requestId: string) {
+  await tx.$queryRaw<Array<{ locked: number }>>`
+    WITH request_lock AS MATERIALIZED (
+      SELECT pg_advisory_xact_lock(hashtextextended(${requestId}, 0))
+    )
+    SELECT 1 AS "locked"
+    FROM request_lock
+  `;
 }
 
-function isUniqueConstraintError(error: unknown) {
-  return (
-    error instanceof Prisma.PrismaClientKnownRequestError &&
-    error.code === 'P2002'
-  );
+export function createOperationId() {
+  return randomUUID();
 }
