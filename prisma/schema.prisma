@@ -237,16 +237,18 @@ model PublicPlantProfile {
 }
 
 model Product {
-  id               String    @id @default(uuid())
-  slug             String    @unique
-  name             String
-  shortDescription String?
-  description      String?
-  featured         Boolean   @default(false)
-  published        Boolean   @default(false)
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
-  publishedAt      DateTime?
+  id                String      @id @default(uuid())
+  slug              String      @unique
+  name              String
+  shortDescription  String?
+  description       String?
+  type              ProductType @default(OTHER)
+  availabilityLabel String?
+  featured          Boolean     @default(false)
+  published         Boolean     @default(false)
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+  publishedAt       DateTime?
 
   media MediaAsset[] @relation("ProductMedia")
 
@@ -403,4 +405,15 @@ enum IdempotentOperationType {
   SESSION_CLOSE
   PAYMENT_CREATE
   INVENTORY_ADJUSTMENT
+}
+
+enum ProductType {
+  POTTING_MIX
+  GARDEN_SOIL
+  ORGANIC_COMPOST
+  MANURE
+  FERTILIZER
+  COCOPEAT
+  MULCH
+  OTHER
 }

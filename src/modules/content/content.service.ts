@@ -34,6 +34,26 @@ const publicPlantSelect = {
   },
 } as const;
 
+const publicProductSelect = {
+  slug: true,
+  name: true,
+  shortDescription: true,
+  description: true,
+  type: true,
+  availabilityLabel: true,
+  featured: true,
+  media: {
+    select: {
+      id: true,
+      url: true,
+      altText: true,
+      caption: true,
+      width: true,
+      height: true,
+    },
+  },
+} as const;
+
 @Injectable()
 export class ContentService {
   constructor(private readonly prisma: PrismaService) {}
@@ -43,6 +63,14 @@ export class ContentService {
       where: { published: true },
       select: publicPlantSelect,
       orderBy: [{ featured: "desc" }, { plant: { name: "asc" } }],
+    });
+  }
+
+  listPublicProducts() {
+    return this.prisma.product.findMany({
+      where: { published: true },
+      select: publicProductSelect,
+      orderBy: [{ featured: "desc" }, { name: "asc" }],
     });
   }
 
