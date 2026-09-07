@@ -16,6 +16,19 @@ import {
 } from "./media-storage.service";
 import { MediaService } from "./media.service";
 
+export function createMediaS3CompatibleClient(config: MediaStorageConfig) {
+  return new S3Client({
+    endpoint: config.endpoint,
+    region: config.region,
+    credentials: {
+      accessKeyId: config.accessKeyId,
+      secretAccessKey: config.secretAccessKey,
+    },
+    requestChecksumCalculation: "WHEN_REQUIRED",
+    responseChecksumValidation: "WHEN_REQUIRED",
+  });
+}
+
 @Module({
   imports: [ConfigModule, PrismaModule],
   controllers: [MediaController],
@@ -28,11 +41,7 @@ import { MediaService } from "./media.service";
     {
       provide: MEDIA_S3_CLIENT,
       inject: [MEDIA_STORAGE_CONFIG],
-      useFactory: (config: MediaStorageConfig) =>
-        new S3Client({
-          region: config.region,
-          ...(config.endpoint ? { endpoint: config.endpoint } : {}),
-        }),
+      useFactory: createMediaS3CompatibleClient,
     },
     { provide: MEDIA_S3_PRESIGNER, useValue: getSignedUrl },
     MediaStorageService,

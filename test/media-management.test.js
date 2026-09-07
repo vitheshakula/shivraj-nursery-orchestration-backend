@@ -15,8 +15,12 @@ require("reflect-metadata");
 require("ts-node/register/transpile-only");
 
 const { Role } = require("@prisma/client");
-const { IS_PUBLIC_KEY } = require("../src/common/decorators/public.decorator.ts");
-const { ROLES_KEY } = require("../src/modules/auth/decorators/roles.decorator.ts");
+const {
+  IS_PUBLIC_KEY,
+} = require("../src/common/decorators/public.decorator.ts");
+const {
+  ROLES_KEY,
+} = require("../src/modules/auth/decorators/roles.decorator.ts");
 const { RolesGuard } = require("../src/modules/auth/guards/roles.guard.ts");
 const {
   CreateMediaUploadDto,
@@ -27,12 +31,13 @@ const {
 const {
   UpdateMediaDto,
 } = require("../src/modules/media/dto/update-media.dto.ts");
-const {
-  MediaController,
-} = require("../src/modules/media/media.controller.ts");
+const { MediaController } = require("../src/modules/media/media.controller.ts");
 const {
   loadMediaStorageConfig,
 } = require("../src/modules/media/media-storage.config.ts");
+const {
+  createMediaS3CompatibleClient,
+} = require("../src/modules/media/media.module.ts");
 const {
   MediaStorageService,
 } = require("../src/modules/media/media-storage.service.ts");
@@ -41,11 +46,16 @@ const { MediaService } = require("../src/modules/media/media.service.ts");
 const MEDIA_ID = "11111111-1111-4111-8111-111111111111";
 const OBJECT_UUID = "22222222-2222-4222-8222-222222222222";
 const OBJECT_KEY = `media/2026/09/${OBJECT_UUID}.webp`;
+const R2_ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
 
 const storageConfig = {
-  provider: "s3",
-  region: "ap-southeast-1",
+  provider: "r2",
+  accountId: R2_ACCOUNT_ID,
+  accessKeyId: "test-r2-access-key",
+  secretAccessKey: "test-r2-secret-key",
+  region: "auto",
   bucket: "test-private-bucket",
+  endpoint: `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
   publicBaseUrl: "https://media.example.com",
   maxUploadBytes: 10 * 1024 * 1024,
   uploadExpiresInSeconds: 600,
@@ -122,7 +132,8 @@ function makeMedia(overrides = {}) {
     updatedAt: new Date("2026-09-02T00:00:00.000Z"),
     internalSecret: "private-secret",
     bucket: "private-bucket",
-    awsAccessKey: "must-not-leak",
+    r2AccessKey: "must-not-leak",
+    r2SecretAccessKey: "must-not-leak-either",
     vendor: "private-vendor",
     ledger: "private-ledger",
     _count: {
@@ -185,38 +196,69 @@ function configService(values) {
   return { get: (key) => values[key] };
 }
 
-test("storage config accepts safe S3 settings and defaults to a 10 MB limit", () => {
+test("storage config accepts R2 settings and derives its S3-compatible endpoint", () => {
   const config = loadMediaStorageConfig(
     configService({
-      MEDIA_STORAGE_PROVIDER: "s3",
-      MEDIA_S3_REGION: "ap-southeast-1",
-      MEDIA_S3_BUCKET: "private-test-bucket",
-      MEDIA_PUBLIC_BASE_URL: "https://media.example.com/",
+      MEDIA_STORAGE_PROVIDER: "r2",
+      MEDIA_R2_ACCOUNT_ID: R2_ACCOUNT_ID,
+      MEDIA_R2_ACCESS_KEY_ID: "test-r2-access-key",
+      MEDIA_R2_SECRET_ACCESS_KEY: "test-r2-secret-key",
+      MEDIA_R2_BUCKET: "private-test-bucket",
+      MEDIA_R2_PUBLIC_BASE_URL: "https://media.example.com///",
     }),
   );
 
+  assert.equal(config.provider, "r2");
+  assert.equal(config.region, "auto");
+  assert.equal(
+    config.endpoint,
+    `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+  );
   assert.equal(config.publicBaseUrl, "https://media.example.com");
   assert.equal(config.maxUploadBytes, 10 * 1024 * 1024);
   assert.equal(config.uploadExpiresInSeconds, 600);
 });
 
-test("storage config rejects missing fields, non-HTTPS public origins, and invalid limits", () => {
+test("storage config accepts an explicit HTTPS R2 endpoint override", () => {
+  const config = loadMediaStorageConfig(
+    configService({
+      MEDIA_STORAGE_PROVIDER: "r2",
+      MEDIA_R2_ACCOUNT_ID: R2_ACCOUNT_ID,
+      MEDIA_R2_ACCESS_KEY_ID: "test-r2-access-key",
+      MEDIA_R2_SECRET_ACCESS_KEY: "test-r2-secret-key",
+      MEDIA_R2_BUCKET: "private-test-bucket",
+      MEDIA_R2_ENDPOINT: "https://r2-emulator.example///",
+      MEDIA_R2_PUBLIC_BASE_URL: "https://media.example.com",
+    }),
+  );
+
+  assert.equal(config.endpoint, "https://r2-emulator.example");
+});
+
+test("storage config rejects missing R2 fields, unsafe origins, and invalid limits", () => {
   const base = {
-    MEDIA_STORAGE_PROVIDER: "s3",
-    MEDIA_S3_REGION: "ap-southeast-1",
-    MEDIA_S3_BUCKET: "private-test-bucket",
-    MEDIA_PUBLIC_BASE_URL: "https://media.example.com",
+    MEDIA_STORAGE_PROVIDER: "r2",
+    MEDIA_R2_ACCOUNT_ID: R2_ACCOUNT_ID,
+    MEDIA_R2_ACCESS_KEY_ID: "test-r2-access-key",
+    MEDIA_R2_SECRET_ACCESS_KEY: "test-r2-secret-key",
+    MEDIA_R2_BUCKET: "private-test-bucket",
+    MEDIA_R2_PUBLIC_BASE_URL: "https://media.example.com",
   };
   for (const override of [
-    { MEDIA_S3_BUCKET: "" },
-    { MEDIA_S3_REGION: "" },
-    { MEDIA_STORAGE_PROVIDER: "local" },
-    { MEDIA_PUBLIC_BASE_URL: "http://media.example.com" },
-    { MEDIA_PUBLIC_BASE_URL: "not-a-url" },
-    { MEDIA_PUBLIC_BASE_URL: "https://media.example.com?token=unsafe" },
+    { MEDIA_STORAGE_PROVIDER: "s3" },
+    { MEDIA_R2_ACCOUNT_ID: "" },
+    { MEDIA_R2_ACCOUNT_ID: "not-an-account-id" },
+    { MEDIA_R2_ACCESS_KEY_ID: "" },
+    { MEDIA_R2_SECRET_ACCESS_KEY: "" },
+    { MEDIA_R2_BUCKET: "" },
+    { MEDIA_R2_PUBLIC_BASE_URL: "http://media.example.com" },
+    { MEDIA_R2_PUBLIC_BASE_URL: "not-a-url" },
+    { MEDIA_R2_PUBLIC_BASE_URL: "https://media.example.com?token=unsafe" },
+    { MEDIA_R2_PUBLIC_BASE_URL: "https://pub-example.r2.dev" },
     { MEDIA_MAX_UPLOAD_BYTES: "0" },
     { MEDIA_MAX_UPLOAD_BYTES: "10.5" },
-    { MEDIA_S3_ENDPOINT: "not-a-url" },
+    { MEDIA_R2_ENDPOINT: "not-a-url" },
+    { MEDIA_R2_ENDPOINT: "http://localhost:9000" },
   ]) {
     assert.throws(() =>
       loadMediaStorageConfig(configService({ ...base, ...override })),
@@ -224,7 +266,28 @@ test("storage config rejects missing fields, non-HTTPS public origins, and inval
   }
 });
 
-test("presigned upload uses a backend-generated key, fixed MIME extension, and bounded expiry", async () => {
+test("R2 client uses the derived endpoint, auto region, and configured credentials", async () => {
+  const client = createMediaS3CompatibleClient(storageConfig);
+  const endpoint = await client.config.endpoint();
+  const credentials = await client.config.credentials();
+
+  assert.equal(endpoint.protocol, "https:");
+  assert.equal(endpoint.hostname, `${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`);
+  assert.equal(await client.config.region(), "auto");
+  assert.equal(credentials.accessKeyId, storageConfig.accessKeyId);
+  assert.equal(credentials.secretAccessKey, storageConfig.secretAccessKey);
+  assert.equal(
+    await client.config.requestChecksumCalculation(),
+    "WHEN_REQUIRED",
+  );
+  assert.equal(
+    await client.config.responseChecksumValidation(),
+    "WHEN_REQUIRED",
+  );
+  client.destroy();
+});
+
+test("R2 presigned upload keeps a server-generated key, Content-Type, and 600-second expiry", async () => {
   const { storage, signed } = makeStorage();
   const result = await storage.createPresignedUpload("image/webp", 4096);
   const input = signed[0].command.input;
@@ -238,6 +301,14 @@ test("presigned upload uses a backend-generated key, fixed MIME extension, and b
   assert.deepEqual(result.headers, { "Content-Type": "image/webp" });
   assert.equal(result.expiresIn, 600);
   assert.ok(result.expiresIn >= 300 && result.expiresIn <= 900);
+  assert.equal(
+    JSON.stringify(result).includes(storageConfig.accessKeyId),
+    false,
+  );
+  assert.equal(
+    JSON.stringify(result).includes(storageConfig.secretAccessKey),
+    false,
+  );
   assert.equal(input.Bucket, "test-private-bucket");
   assert.equal(input.ContentType, "image/webp");
   assert.equal(input.ContentLength, 4096);
@@ -273,7 +344,10 @@ test("invalid, SVG, zero-size, and oversized upload requests are rejected", asyn
     BadRequestException,
   );
   await assert.rejects(
-    storage.createPresignedUpload("image/jpeg", storageConfig.maxUploadBytes + 1),
+    storage.createPresignedUpload(
+      "image/jpeg",
+      storageConfig.maxUploadBytes + 1,
+    ),
     PayloadTooLargeException,
   );
 });
@@ -392,10 +466,11 @@ test("finalize DTO requires alt text and rejects arbitrary URL/MIME fields", asy
     forbidNonWhitelisted: true,
   });
 
-  assert.deepEqual(
-    errors.map((error) => error.property).sort(),
-    ["altText", "mimeType", "url"],
-  );
+  assert.deepEqual(errors.map((error) => error.property).sort(), [
+    "altText",
+    "mimeType",
+    "url",
+  ]);
 });
 
 test("duplicate storageKey finalization is rejected safely", async () => {
@@ -435,7 +510,8 @@ test("admin list returns an exact metadata allowlist with no polluted fields", a
     "private-secret",
     "bucket",
     "private-bucket",
-    "awsAccessKey",
+    "r2AccessKey",
+    "r2SecretAccessKey",
     "must-not-leak",
     "vendor",
     "ledger",
@@ -485,10 +561,11 @@ test("metadata update cannot mutate URL, storage key, MIME, or timestamps", asyn
     whitelist: true,
     forbidNonWhitelisted: true,
   });
-  assert.deepEqual(
-    errors.map((error) => error.property).sort(),
-    ["mimeType", "storageKey", "url"],
-  );
+  assert.deepEqual(errors.map((error) => error.property).sort(), [
+    "mimeType",
+    "storageKey",
+    "url",
+  ]);
 });
 
 test("referenced MediaAsset deletion is rejected before DB or S3 deletion", async () => {
@@ -570,12 +647,16 @@ test("media endpoints allow ADMIN/MANAGER and deny STAFF or unauthenticated user
   const guard = new RolesGuard({
     getAllAndOverride: (key) => {
       if (key === IS_PUBLIC_KEY) return false;
-      if (key === ROLES_KEY) return Reflect.getMetadata(ROLES_KEY, MediaController);
+      if (key === ROLES_KEY)
+        return Reflect.getMetadata(ROLES_KEY, MediaController);
       return undefined;
     },
   });
   assert.equal(guard.canActivate(roleContext(Role.ADMIN)), true);
   assert.equal(guard.canActivate(roleContext(Role.MANAGER)), true);
-  assert.throws(() => guard.canActivate(roleContext(Role.STAFF)), ForbiddenException);
+  assert.throws(
+    () => guard.canActivate(roleContext(Role.STAFF)),
+    ForbiddenException,
+  );
   assert.throws(() => guard.canActivate(roleContext()), ForbiddenException);
 });
