@@ -26,4 +26,9 @@ export class PublicContentController {
   listProducts() {
     return this.contentService.listPublicProducts();
   }
+
+  @Get("services")
+  listServices() {
+    return this.contentService.listPublicGardeningServices();
+  }
 }
