@@ -1,6 +1,7 @@
-import { Controller, Get, Param } from "@nestjs/common";
+import { Controller, Get, Param, Query } from "@nestjs/common";
 import { Public } from "../../common/decorators/public.decorator";
 import { ContentService } from "./content.service";
+import { ListPublicGalleryDto } from "./dto/list-public-gallery.dto";
 
 @Controller("public")
 @Public()
@@ -30,5 +31,10 @@ export class PublicContentController {
   @Get("services")
   listServices() {
     return this.contentService.listPublicGardeningServices();
+  }
+
+  @Get("gallery")
+  listGallery(@Query() query: ListPublicGalleryDto) {
+    return this.contentService.listPublicGallery(query);
   }
 }
