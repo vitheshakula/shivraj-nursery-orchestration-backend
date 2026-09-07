@@ -17,6 +17,7 @@ import { RolesGuard } from "./modules/auth/guards/roles.guard";
 import { ContentModule } from "./modules/content/content.module";
 import { EnquiriesModule } from "./modules/enquiries/enquiries.module";
 import { UsersModule } from "./modules/users/users.module";
+import { MediaModule } from "./modules/media/media.module";
 
 @Module({
   imports: [
@@ -33,6 +34,7 @@ import { UsersModule } from "./modules/users/users.module";
     PaymentsModule,
     UsersModule,
     ContentModule,
+    MediaModule,
     EnquiriesModule,
   ],
   providers: [

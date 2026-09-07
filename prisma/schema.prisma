@@ -286,15 +286,16 @@ model SiteSettings {
 }
 
 model MediaAsset {
-  id        String   @id @default(uuid())
-  url       String
-  altText   String?
-  caption   String?
-  mimeType  String?
-  width     Int?
-  height    Int?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id         String   @id @default(uuid())
+  url        String
+  storageKey String?  @unique
+  altText    String?
+  caption    String?
+  mimeType   String?
+  width      Int?
+  height     Int?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 
   publicPlantProfiles PublicPlantProfile[] @relation("PublicPlantMedia")
   products            Product[]            @relation("ProductMedia")
