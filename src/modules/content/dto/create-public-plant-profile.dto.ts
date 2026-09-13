@@ -1,4 +1,6 @@
 import {
+  ArrayUnique,
+  IsArray,
   IsBoolean,
   IsOptional,
   IsString,
@@ -27,4 +29,10 @@ export class CreatePublicPlantProfileDto {
   @IsOptional() @IsString() @MaxLength(120) availabilityLabel?: string;
   @IsOptional() @IsString() @MaxLength(200) seoTitle?: string;
   @IsOptional() @IsString() @MaxLength(500) seoDescription?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @IsUUID(undefined, { each: true })
+  mediaAssetIds?: string[];
 }

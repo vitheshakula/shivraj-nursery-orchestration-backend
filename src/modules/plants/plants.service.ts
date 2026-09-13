@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
@@ -13,6 +14,7 @@ import { DomainError, DomainErrorCode } from "../../common/errors/domain-error";
 import { runIdempotent } from "../../common/idempotency/idempotency.util";
 import { AdjustStockDto } from "./dto/adjust-stock.dto";
 import { CreatePlantDto } from "./dto/create-plant.dto";
+import { UpdatePlantDto } from "./dto/update-plant.dto";
 
 @Injectable()
 export class PlantsService {
@@ -237,5 +239,55 @@ export class PlantsService {
         },
       ),
     );
+  }
+
+  async update(id: string, dto: UpdatePlantDto, actorId: string) {
+    await this.findOne(id);
+    if (dto.categoryId) {
+      const category = await this.prisma.category.findUnique({
+        where: { id: dto.categoryId },
+        select: { id: true },
+      });
+      if (!category) throw new BadRequestException("Invalid categoryId provided");
+    }
+
+    return this.prisma.plant.update({
+      where: { id },
+      data: {
+        ...(dto.name === undefined ? {} : { name: dto.name.trim() }),
+        ...(dto.categoryId === undefined ? {} : { categoryId: dto.categoryId }),
+        ...(dto.vendorPrice === undefined ? {} : { vendorPrice: dto.vendorPrice }),
+        ...(dto.retailPrice === undefined ? {} : { retailPrice: dto.retailPrice }),
+        updatedBy: actorId,
+      },
+    });
+  }
+
+  async delete(id: string) {
+    const plant = await this.prisma.plant.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        _count: {
+          select: {
+            issueItems: true,
+            returnItems: true,
+            inventoryMovements: true,
+          },
+        },
+        publicProfile: { select: { id: true } },
+      },
+    });
+    if (!plant) throw new NotFoundException(`Plant with id ${id} not found`);
+    if (
+      plant.publicProfile ||
+      plant._count.issueItems > 0 ||
+      plant._count.returnItems > 0 ||
+      plant._count.inventoryMovements > 0
+    ) {
+      throw new ConflictException("Referenced plant cannot be deleted");
+    }
+    await this.prisma.plant.delete({ where: { id } });
+    return { id, deleted: true };
   }
 }

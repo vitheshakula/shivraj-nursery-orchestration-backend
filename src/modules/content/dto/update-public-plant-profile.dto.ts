@@ -1,7 +1,10 @@
 import {
+  ArrayUnique,
+  IsArray,
   IsBoolean,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   MaxLength,
 } from "class-validator";
@@ -23,4 +26,10 @@ export class UpdatePublicPlantProfileDto {
   @IsOptional() @IsString() @MaxLength(120) availabilityLabel?: string;
   @IsOptional() @IsString() @MaxLength(200) seoTitle?: string;
   @IsOptional() @IsString() @MaxLength(500) seoDescription?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @IsUUID(undefined, { each: true })
+  mediaAssetIds?: string[];
 }

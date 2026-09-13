@@ -16,6 +16,11 @@ export class AdminEnquiriesController {
     return this.enquiriesService.list();
   }
 
+  @Get("assignees")
+  listAssignees() {
+    return this.enquiriesService.listAssignees();
+  }
+
   @Get(":id")
   findOne(@Param("id") id: string) {
     return this.enquiriesService.findOne(id);

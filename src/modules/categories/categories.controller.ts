@@ -1,10 +1,20 @@
-import { Body, Controller, Get, Post } from "@nestjs/common";
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+} from "@nestjs/common";
 import { CreateCategoryDto } from "./dto/create-category.dto";
 import { CategoriesService } from "./categories.service";
 import { Role } from "@prisma/client";
 import { Roles } from "../auth/decorators/roles.decorator";
 import { CurrentUser } from "../../common/decorators/current-user.decorator";
 import { AuthenticatedUser } from "../../common/auth/authenticated-user";
+import { UpdateCategoryDto } from "./dto/update-category.dto";
 
 @Controller("categories")
 export class CategoriesController {
@@ -23,5 +33,20 @@ export class CategoriesController {
   @Roles(Role.ADMIN, Role.MANAGER, Role.STAFF)
   async findAll() {
     return this.categoriesService.findAll();
+  }
+
+  @Patch(":id")
+  @Roles(Role.ADMIN, Role.MANAGER)
+  async update(
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() dto: UpdateCategoryDto,
+  ) {
+    return this.categoriesService.update(id, dto);
+  }
+
+  @Delete(":id")
+  @Roles(Role.ADMIN, Role.MANAGER)
+  async delete(@Param("id", ParseUUIDPipe) id: string) {
+    return this.categoriesService.delete(id);
   }
 }

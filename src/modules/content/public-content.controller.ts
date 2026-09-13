@@ -33,6 +33,11 @@ export class PublicContentController {
     return this.contentService.listPublicGardeningServices();
   }
 
+  @Get("site-settings")
+  getSiteSettings() {
+    return this.contentService.getPublicSiteSettings();
+  }
+
   @Get("gallery")
   listGallery(@Query() query: ListPublicGalleryDto) {
     return this.contentService.listPublicGallery(query);

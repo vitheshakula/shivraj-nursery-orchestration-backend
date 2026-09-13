@@ -3,7 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { EnquiryStatus, Role, UserStatus } from "@prisma/client";
+import { EnquiryStatus, EnquiryType, Role, UserStatus } from "@prisma/client";
 import { PrismaService } from "../../config/prisma.service";
 import { CreateEnquiryDto } from "./dto/create-enquiry.dto";
 import { UpdateEnquiryDto } from "./dto/update-enquiry.dto";
@@ -16,13 +16,36 @@ export class EnquiriesService {
     if (dto.website?.trim()) {
       throw new BadRequestException("Invalid enquiry");
     }
-    const { fullName, website: _website, ...data } = dto;
+    const name = (dto.name ?? dto.fullName ?? "").trim();
+    const contactData =
+      dto.type === EnquiryType.CONTACT
+        ? {
+            enquiryType: dto.enquiryType,
+            subject: dto.subject,
+            message: dto.message,
+          }
+        : {};
+    const bulkOrderData =
+      dto.type === EnquiryType.BULK_ORDER
+        ? {
+            company: dto.company,
+            customerType: dto.customerType,
+            requirement: dto.requirement,
+            approxQuantity: dto.approxQuantity,
+            deliveryLocation: dto.deliveryLocation,
+            requiredDate: dto.requiredDate || null,
+            notes: dto.notes || null,
+          }
+        : {};
+
     return this.prisma.enquiry.create({
       data: {
-        ...data,
-        name: (dto.name ?? fullName ?? "").trim(),
+        type: dto.type,
+        name,
         email: dto.email.trim().toLowerCase(),
         phone: dto.phone.trim(),
+        ...contactData,
+        ...bulkOrderData,
       },
       select: { id: true, type: true, status: true, createdAt: true },
     });
@@ -35,6 +58,17 @@ export class EnquiriesService {
         assignedTo: { select: { id: true, name: true, email: true } },
         handledBy: { select: { id: true, name: true, email: true } },
       },
+    });
+  }
+
+  listAssignees() {
+    return this.prisma.user.findMany({
+      where: {
+        status: UserStatus.ACTIVE,
+        role: { in: [Role.ADMIN, Role.MANAGER] },
+      },
+      select: { id: true, name: true, email: true, role: true },
+      orderBy: { name: "asc" },
     });
   }
 

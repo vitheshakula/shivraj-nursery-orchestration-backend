@@ -2,10 +2,12 @@ import {
   Body,
   Controller,
   DefaultValuePipe,
+  Delete,
   Get,
   Param,
   Patch,
   ParseIntPipe,
+  ParseUUIDPipe,
   Post,
   Query,
 } from "@nestjs/common";
@@ -16,6 +18,7 @@ import { Role } from "@prisma/client";
 import { Roles } from "../auth/decorators/roles.decorator";
 import { CurrentUser } from "../../common/decorators/current-user.decorator";
 import { AuthenticatedUser } from "../../common/auth/authenticated-user";
+import { UpdatePlantDto } from "./dto/update-plant.dto";
 
 @Controller("plants")
 export class PlantsController {
@@ -83,5 +86,21 @@ export class PlantsController {
     @CurrentUser() actor: AuthenticatedUser,
   ) {
     return this.plantsService.adjustStock(id, dto, actor.id);
+  }
+
+  @Patch(":id")
+  @Roles(Role.ADMIN, Role.MANAGER)
+  async update(
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() dto: UpdatePlantDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.plantsService.update(id, dto, actor.id);
+  }
+
+  @Delete(":id")
+  @Roles(Role.ADMIN, Role.MANAGER)
+  async delete(@Param("id", ParseUUIDPipe) id: string) {
+    return this.plantsService.delete(id);
   }
 }
