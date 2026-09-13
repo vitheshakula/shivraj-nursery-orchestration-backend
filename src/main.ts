@@ -29,7 +29,7 @@ async function bootstrap() {
   app.useGlobalInterceptors(new ResponseInterceptor());
   app.useGlobalFilters(new HttpExceptionFilter());
   app.setGlobalPrefix("api");
-  await app.listen(process.env.PORT || 4000);
+  await app.listen(process.env.PORT || 4000, "0.0.0.0");
 }
 
 bootstrap();

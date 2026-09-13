@@ -18,6 +18,7 @@ import { ContentModule } from "./modules/content/content.module";
 import { EnquiriesModule } from "./modules/enquiries/enquiries.module";
 import { UsersModule } from "./modules/users/users.module";
 import { MediaModule } from "./modules/media/media.module";
+import { HealthController } from "./health.controller";
 
 @Module({
   imports: [
@@ -37,6 +38,7 @@ import { MediaModule } from "./modules/media/media.module";
     MediaModule,
     EnquiriesModule,
   ],
+  controllers: [HealthController],
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },

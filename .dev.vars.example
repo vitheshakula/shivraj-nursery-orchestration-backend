@@ -1,0 +1,32 @@
+# Local `wrangler dev` secrets/overrides — copy this file to `.dev.vars`
+# (git-ignored) and fill in LOCAL-ONLY values. Never paste production
+# secrets or production resource identifiers into `.dev.vars`.
+#
+# `.dev.vars` values override the non-secret defaults in `wrangler.jsonc`
+# `vars` for local `wrangler dev` only — they are never used by `wrangler
+# deploy`. This is how local Worker/Container testing stays isolated from
+# production: production secrets are set separately with
+# `wrangler secret put <NAME>` and are never written to any file in this
+# repo.
+#
+# This file is unrelated to the plain Nest dev server (`npm run start:dev`),
+# which reads its own local `.env` (see `.env.example`). Use `.dev.vars`
+# only when testing the Worker -> Container path via `wrangler dev`.
+
+DATABASE_URL="postgresql://USER:PASSWORD@HOST:5432/DB?sslmode=require"
+JWT_SECRET="replace-with-a-local-test-only-secret"
+
+# Override the production CORS origins so a local Worker/Container run
+# accepts the local frontend instead of the deployed site.
+CORS_ORIGINS="http://localhost:3000"
+
+# Leave these blank to keep local `wrangler dev` runs from being able to
+# reach the production R2 bucket at all. Only fill in a dev/sandbox bucket's
+# own credentials and identifiers if you specifically need to exercise the
+# media upload path locally through the Worker/Container.
+MEDIA_R2_ACCOUNT_ID=""
+MEDIA_R2_ACCESS_KEY_ID=""
+MEDIA_R2_SECRET_ACCESS_KEY=""
+MEDIA_R2_BUCKET=""
+MEDIA_R2_ENDPOINT=""
+MEDIA_R2_PUBLIC_BASE_URL=""

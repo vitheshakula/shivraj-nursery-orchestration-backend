@@ -1,0 +1,59 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "shivraj-nursery-api",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-09-08",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "routes": [{ "pattern": "api.shivrajnursery.com", "custom_domain": true }],
+  "containers": [
+    {
+      "class_name": "ApiContainer",
+      "image": "./Dockerfile",
+      "instance_type": "basic",
+      "max_instances": 1
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "API_CONTAINER",
+        "class_name": "ApiContainer"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ApiContainer"]
+    }
+  ],
+  "vars": {
+    "JWT_EXPIRES_IN": "1d",
+    "CORS_ORIGINS": "https://shivrajnursery.com,https://www.shivrajnursery.com",
+    "MEDIA_STORAGE_PROVIDER": "r2",
+    "MEDIA_R2_ACCOUNT_ID": "54b7109e693da894c9496b1343a84b95",
+    "MEDIA_R2_BUCKET": "shivraj-nursery-media-prod",
+    "MEDIA_R2_ENDPOINT": "https://54b7109e693da894c9496b1343a84b95.r2.cloudflarestorage.com",
+    "MEDIA_R2_PUBLIC_BASE_URL": "https://media.shivrajnursery.com",
+    "MEDIA_UPLOAD_MAX_BYTES": "10485760"
+  },
+  "secrets": {
+    "required": [
+      "DATABASE_URL",
+      "JWT_SECRET",
+      "MEDIA_R2_ACCESS_KEY_ID",
+      "MEDIA_R2_SECRET_ACCESS_KEY"
+    ]
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true
+    }
+  }
+}
