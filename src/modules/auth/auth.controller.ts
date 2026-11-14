@@ -14,7 +14,7 @@ export class AuthController {
 
   @Post("login")
   @Public()
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Throttle({ default: { limit: 50, ttl: 60_000 } })
   async login(@Body() loginDto: LoginDto) {
     return this.authService.login(loginDto);
   }

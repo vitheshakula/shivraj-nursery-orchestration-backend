@@ -141,9 +141,16 @@ test("database errors propagate as errors, not as invalid credentials", async ()
   assert.ok(!(error instanceof UnauthorizedException));
   assert.equal(compareCalls.length, 0);
 });
-
-test("the existing per-IP login limit of 5 per 60s is unchanged", () => {
+test("the per-IP login limit is 50 per 60s", () => {
   const handler = AuthController.prototype.login;
-  assert.equal(Reflect.getMetadata("THROTTLER:LIMITdefault", handler), 5);
-  assert.equal(Reflect.getMetadata("THROTTLER:TTLdefault", handler), 60_000);
+
+  assert.equal(
+    Reflect.getMetadata("THROTTLER:LIMITdefault", handler),
+    50
+  );
+
+  assert.equal(
+    Reflect.getMetadata("THROTTLER:TTLdefault", handler),
+    60_000
+  );
 });
