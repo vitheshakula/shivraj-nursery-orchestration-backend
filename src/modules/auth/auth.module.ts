@@ -7,6 +7,7 @@ import { AuthController } from "./auth.controller";
 import { AuthService } from "./auth.service";
 import { JwtStrategy } from "./jwt.strategy";
 import { RolesGuard } from "./guards/roles.guard";
+import { createDummyPasswordHash, DUMMY_PASSWORD_HASH } from "./password-hashing";
 
 @Module({
   imports: [
@@ -25,7 +26,13 @@ import { RolesGuard } from "./guards/roles.guard";
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, RolesGuard],
+  providers: [
+    AuthService,
+    JwtStrategy,
+    RolesGuard,
+    // Awaited during bootstrap: computed once, and a failure stops startup.
+    { provide: DUMMY_PASSWORD_HASH, useFactory: () => createDummyPasswordHash() },
+  ],
   exports: [AuthService, JwtModule, PassportModule, RolesGuard],
 })
 export class AuthModule {}

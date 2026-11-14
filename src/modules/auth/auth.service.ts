@@ -1,9 +1,19 @@
-import { Injectable, Logger, UnauthorizedException } from "@nestjs/common";
+import {
+  Inject,
+  Injectable,
+  Logger,
+  UnauthorizedException,
+} from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
 import { Role, User, UserStatus } from "@prisma/client";
 import * as bcrypt from "bcrypt";
 import { PrismaService } from "../../config/prisma.service";
 import { LoginDto } from "./dto/login.dto";
+import {
+  BCRYPT_ROUNDS,
+  DUMMY_PASSWORD_HASH,
+  normalizeLoginEmail,
+} from "./password-hashing";
 
 @Injectable()
 export class AuthService {
@@ -12,23 +22,23 @@ export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
+    @Inject(DUMMY_PASSWORD_HASH) private readonly dummyPasswordHash: string,
   ) {}
 
   async login(loginDto: LoginDto) {
     const user = await this.prisma.user.findUnique({
-      where: { email: loginDto.email },
+      where: { email: normalizeLoginEmail(loginDto.email) },
     });
 
-    if (!user || user.status !== UserStatus.ACTIVE) {
-      throw new UnauthorizedException("Invalid email or password");
-    }
-
+    // Exactly one bcrypt compare on every path, so response time does not
+    // reveal whether the account exists. Status is checked afterwards for the
+    // same reason.
     const isPasswordValid = await bcrypt.compare(
       loginDto.password,
-      user.password,
+      user?.password ?? this.dummyPasswordHash,
     );
 
-    if (!isPasswordValid) {
+    if (!user || !isPasswordValid || user.status !== UserStatus.ACTIVE) {
       throw new UnauthorizedException("Invalid email or password");
     }
 
@@ -55,7 +65,7 @@ export class AuthService {
   }
 
   async hashPassword(password: string) {
-    return bcrypt.hash(password, 10);
+    return bcrypt.hash(password, BCRYPT_ROUNDS);
   }
 
   private toSafeUser(user: User): {
