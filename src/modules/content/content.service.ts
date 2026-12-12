@@ -277,6 +277,10 @@ function heroRevision(
   return createHash("sha256").update(JSON.stringify(configuration)).digest("hex");
 }
 
+// Public lists are bounded so one request cannot read an unlimited table. Far above the nursery's catalogue
+// size; if it is ever reached, the website needs real pagination rather than a larger number.
+export const PUBLIC_LIST_LIMIT = 500;
+
 @Injectable()
 export class ContentService {
   constructor(private readonly prisma: PrismaService) {}
@@ -286,6 +290,7 @@ export class ContentService {
       where: { published: true },
       select: publicPlantSelect,
       orderBy: [{ featured: "desc" }, { plant: { name: "asc" } }],
+      take: PUBLIC_LIST_LIMIT,
     });
   }
 
@@ -294,6 +299,7 @@ export class ContentService {
       where: { published: true },
       select: publicProductSelect,
       orderBy: [{ featured: "desc" }, { name: "asc" }],
+      take: PUBLIC_LIST_LIMIT,
     });
   }
 
@@ -302,6 +308,7 @@ export class ContentService {
       where: { published: true },
       select: publicGardeningServiceSelect,
       orderBy: [{ featured: "desc" }, { name: "asc" }],
+      take: PUBLIC_LIST_LIMIT,
     });
   }
 
@@ -416,7 +423,7 @@ export class ContentService {
         { category: "asc" },
         { title: "asc" },
       ],
-      ...(query.limit === undefined ? {} : { take: query.limit }),
+      take: query.limit ?? PUBLIC_LIST_LIMIT,
     });
 
     return items.map((item) => ({

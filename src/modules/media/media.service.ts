@@ -1,7 +1,11 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
+  PayloadTooLargeException,
+  UnsupportedMediaTypeException,
 } from "@nestjs/common";
 import { PrismaService } from "../../config/prisma.service";
 import { CreateMediaUploadDto } from "./dto/create-media-upload.dto";
@@ -32,10 +36,14 @@ const mediaWithReferenceCountsSelect = {
       galleryItems: true,
     },
   },
+  // One-to-one, so it cannot appear in _count.
+  heroSlide: { select: { id: true } },
 } as const;
 
 @Injectable()
 export class MediaService {
+  private readonly logger = new Logger(MediaService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: MediaStorageService,
@@ -47,13 +55,29 @@ export class MediaService {
 
   async finalize(dto: FinalizeMediaDto) {
     this.storage.assertOwnedObjectKey(dto.objectKey);
-    const object = await this.storage.inspectObject(dto.objectKey);
+    // First, so a repeated completion never touches (or cleans up) an object that is already in use.
     const duplicate = await this.prisma.mediaAsset.findUnique({
       where: { storageKey: dto.objectKey },
       select: { id: true },
     });
     if (duplicate) {
       throw new ConflictException("Media object is already registered");
+    }
+
+    let object;
+    try {
+      object = await this.storage.inspectObject(dto.objectKey);
+      await this.storage.verifyImageSignature(dto.objectKey, object.contentType);
+    } catch (error) {
+      // The object exists but is not an acceptable image: do not leave it orphaned in the bucket.
+      if (
+        error instanceof BadRequestException ||
+        error instanceof UnsupportedMediaTypeException ||
+        error instanceof PayloadTooLargeException
+      ) {
+        await this.discardRejectedObject(dto.objectKey);
+      }
+      throw error;
     }
 
     try {
@@ -121,27 +145,46 @@ export class MediaService {
       references.publicPlantProfiles > 0 ||
       references.products > 0 ||
       references.gardeningServices > 0 ||
-      references.galleryItems > 0
+      references.galleryItems > 0 ||
+      media.heroSlide
     ) {
       throw new ConflictException("Referenced media asset cannot be deleted");
     }
 
+    // PostgreSQL and R2 cannot commit together. The row delete runs first inside a transaction (it holds the
+    // row lock, and foreign keys refuse any late reference); the object is deleted while that transaction is
+    // still open. If the storage delete fails the transaction rolls back, the row stays, and the caller gets
+    // an honest error and can retry. If the commit itself fails after the object is gone, the retry is safe
+    // because deleting an absent object succeeds.
     try {
-      await this.prisma.mediaAsset.delete({ where: { id } });
+      await this.prisma.$transaction(
+        async (tx) => {
+          await tx.mediaAsset.delete({ where: { id } });
+          if (media.storageKey) {
+            await this.storage.deleteObject(media.storageKey);
+          }
+        },
+        { timeout: 20_000, maxWait: 5_000 },
+      );
     } catch (error) {
       if (this.isPrismaError(error, "P2003")) {
         throw new ConflictException("Referenced media asset cannot be deleted");
       }
+      if (this.isPrismaError(error, "P2025")) {
+        throw new NotFoundException("Media asset not found");
+      }
       throw error;
     }
-
-    // Database-first deletion prevents a failed database delete from leaving a
-    // retained row whose managed object was already removed. A storage failure
-    // after this point leaves an unreferenced orphan for lifecycle cleanup.
-    if (media.storageKey) {
-      await this.storage.deleteObject(media.storageKey);
-    }
     return { id, deleted: true };
+  }
+
+  private async discardRejectedObject(objectKey: string) {
+    try {
+      await this.storage.deleteObject(objectKey);
+    } catch {
+      // The client still gets the validation error; the leftover is logged by the storage service.
+      this.logger.warn("Rejected media object could not be removed from storage");
+    }
   }
 
   private isPrismaError(error: unknown, code: string) {

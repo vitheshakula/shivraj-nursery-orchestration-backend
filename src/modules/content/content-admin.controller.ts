@@ -16,6 +16,7 @@ import { CreateGalleryItemDto } from "./dto/create-gallery-item.dto";
 import { CreateGardeningServiceDto } from "./dto/create-gardening-service.dto";
 import { CreatePublicPlantProfileDto } from "./dto/create-public-plant-profile.dto";
 import { CreateProductDto } from "./dto/create-product.dto";
+import { ReplaceHeroSlidesDto } from "./dto/replace-hero-slides.dto";
 import { UpdateGardeningServiceDto } from "./dto/update-gardening-service.dto";
 import { UpdateGalleryItemDto } from "./dto/update-gallery-item.dto";
 import { UpdatePublicPlantProfileDto } from "./dto/update-public-plant-profile.dto";
@@ -119,6 +120,16 @@ export class ContentAdminController {
   @Put("site-settings")
   upsertSiteSettings(@Body() dto: UpsertSiteSettingsDto) {
     return this.contentService.upsertSiteSettings(dto);
+  }
+
+  @Get("hero-slides")
+  listHeroSlides() {
+    return this.contentService.listHeroSlides();
+  }
+
+  @Put("hero-slides")
+  replaceHeroSlides(@Body() dto: ReplaceHeroSlidesDto) {
+    return this.contentService.replaceHeroSlides(dto);
   }
 
   @Post("gallery")

@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
   PayloadTooLargeException,
   ServiceUnavailableException,
@@ -9,6 +10,7 @@ import {
 } from "@nestjs/common";
 import {
   DeleteObjectCommand,
+  GetObjectCommand,
   HeadObjectCommand,
   PutObjectCommand,
   S3Client,
@@ -40,8 +42,21 @@ const EXTENSION_BY_CONTENT_TYPE: Record<AllowedMediaContentType, string> = {
 
 type Presigner = typeof getSignedUrl;
 
+// The declared Content-Type is client-supplied, so the first bytes decide what an object is.
+const HEADER_BYTES = 16;
+const hasSignature: Record<AllowedMediaContentType, (b: Uint8Array) => boolean> = {
+  "image/jpeg": (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  "image/png": (b) =>
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((v, i) => b[i] === v),
+  "image/webp": (b) =>
+    Buffer.from(b.subarray(0, 4)).toString("latin1") === "RIFF" &&
+    Buffer.from(b.subarray(8, 12)).toString("latin1") === "WEBP",
+};
+
 @Injectable()
 export class MediaStorageService {
+  private readonly logger = new Logger(MediaStorageService.name);
+
   constructor(
     @Inject(MEDIA_STORAGE_CONFIG)
     private readonly config: MediaStorageConfig,
@@ -93,6 +108,13 @@ export class MediaStorageService {
       if (this.isMissingObject(error)) {
         throw new NotFoundException("Uploaded media object not found");
       }
+      if (this.isAccessDenied(error)) {
+        // A credential or bucket-policy problem, not a missing file: say so, and log it for the operator.
+        this.logger.error("Media storage denied HeadObject (check R2 token permissions)");
+        throw new ServiceUnavailableException(
+          "Media storage denied access to the uploaded object",
+        );
+      }
       throw new ServiceUnavailableException("Unable to inspect media object");
     }
 
@@ -112,6 +134,36 @@ export class MediaStorageService {
     return { contentType, contentLength };
   }
 
+  /**
+   * Reads only the file header of an uploaded object and checks it against the declared type.
+   * Limits: this proves the header, not that the whole file decodes, and the bytes could in
+   * principle change between this check and a later public read.
+   */
+  async verifyImageSignature(objectKey: string, contentType: AllowedMediaContentType) {
+    this.assertOwnedObjectKey(objectKey);
+    let header: Uint8Array;
+    try {
+      const result = await this.s3.send(
+        new GetObjectCommand({
+          Bucket: this.config.bucket,
+          Key: objectKey,
+          Range: `bytes=0-${HEADER_BYTES - 1}`,
+        }),
+      );
+      header = (await result.Body?.transformToByteArray()) ?? new Uint8Array();
+    } catch (error) {
+      if (this.isMissingObject(error)) {
+        throw new NotFoundException("Uploaded media object not found");
+      }
+      throw new ServiceUnavailableException("Unable to read media object");
+    }
+    if (!hasSignature[contentType](header)) {
+      throw new UnsupportedMediaTypeException(
+        "Uploaded file is not a valid image of the declared type",
+      );
+    }
+  }
+
   buildCanonicalUrl(objectKey: string) {
     this.assertOwnedObjectKey(objectKey);
     return `${this.config.publicBaseUrl}/${objectKey}`;
@@ -126,7 +178,9 @@ export class MediaStorageService {
           Key: objectKey,
         }),
       );
-    } catch {
+    } catch (error) {
+      const name = (error as { name?: string } | null)?.name ?? "unknown";
+      this.logger.warn(`Media object delete failed (${name})`);
       throw new ServiceUnavailableException("Unable to delete media object");
     }
   }
@@ -161,6 +215,16 @@ export class MediaStorageService {
     if (size > this.config.maxUploadBytes) {
       throw new PayloadTooLargeException("Media exceeds the upload size limit");
     }
+  }
+
+  private isAccessDenied(error: unknown) {
+    if (!error || typeof error !== "object") return false;
+    const value = error as { name?: unknown; $metadata?: { httpStatusCode?: unknown } };
+    return (
+      value.name === "AccessDenied" ||
+      value.name === "Forbidden" ||
+      value.$metadata?.httpStatusCode === 403
+    );
   }
 
   private isMissingObject(error: unknown) {

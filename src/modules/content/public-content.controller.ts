@@ -38,6 +38,11 @@ export class PublicContentController {
     return this.contentService.getPublicSiteSettings();
   }
 
+  @Get("hero-slides")
+  listHeroSlides() {
+    return this.contentService.listPublicHeroSlides();
+  }
+
   @Get("gallery")
   listGallery(@Query() query: ListPublicGalleryDto) {
     return this.contentService.listPublicGallery(query);

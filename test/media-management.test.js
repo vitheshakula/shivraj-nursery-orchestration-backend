@@ -83,6 +83,17 @@ class FakeS3 {
       this.events?.push("s3-delete");
       return {};
     }
+    if (name === "GetObjectCommand") {
+      // A real header for the declared type (IMP-09 verifies file signatures).
+      const type = this.headResult.ContentType;
+      const bytes =
+        type === "image/jpeg"
+          ? [0xff, 0xd8, 0xff, 0xe0]
+          : type === "image/png"
+            ? [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+            : [...Buffer.from("RIFF"), 0, 0, 0, 0, ...Buffer.from("WEBP")];
+      return { Body: { transformToByteArray: async () => new Uint8Array(bytes) } };
+    }
     return {};
   }
 }
@@ -150,6 +161,7 @@ class FakePrisma {
   constructor(rows = [], events = []) {
     this.rows = rows;
     this.events = events;
+    this.$transaction = async (work) => work(this);
     this.mediaAsset = {
       findUnique: async ({ where, select }) => {
         const row = this.rows.find((item) =>
