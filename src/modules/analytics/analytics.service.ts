@@ -253,11 +253,13 @@ export class AnalyticsService {
       activeSessions,
     ] = await this.prisma.$transaction([
       this.prisma.plant.findMany({
-        where: { currentStock: { lte: safeLowStockThreshold } },
+        // Unverified plants are excluded: their recorded stock is not a confirmed shortage.
+        where: { stockStatus: 'TRACKED', currentStock: { lte: safeLowStockThreshold } },
         select: {
           id: true,
           name: true,
           currentStock: true,
+          stockStatus: true,
           vendorPrice: true,
         },
         orderBy: [{ currentStock: 'asc' }, { name: 'asc' }],
@@ -337,6 +339,10 @@ export class AnalyticsService {
         },
       }),
     ]);
+
+    const unverifiedPlantCount = await this.prisma.plant.count({
+      where: { stockStatus: 'UNVERIFIED' },
+    });
 
     const plantIds = [
       ...new Set([
@@ -436,6 +442,7 @@ export class AnalyticsService {
       alerts: alerts.slice(0, 20),
       inventory: {
         lowStockItems,
+        unverifiedPlantCount,
         topMovingItems,
         movementSpikeItems,
         repeatedAdjustments,

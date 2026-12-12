@@ -53,10 +53,6 @@ function issueStock(item, quantity) {
     throw new Error('Invalid stock operation');
   }
 
-  if (quantity > item.currentStock) {
-    throw new Error('Insufficient stock');
-  }
-
   return {
     item: {
       ...item,
@@ -157,11 +153,11 @@ test('issuing stock creates a matching negative inventory movement', () => {
   });
 });
 
-test('negative stock is rejected before mutation', () => {
-  assert.throws(
-    () => issueStock({ id: 'rose', currentStock: 5 }, 6),
-    /Insufficient stock/,
-  );
+test('recorded stock may go negative when more is issued than recorded (soft stock, BR-09)', () => {
+  const result = issueStock({ id: 'rose', currentStock: 5 }, 6);
+
+  assert.equal(result.item.currentStock, -1);
+  assert.equal(result.movement.quantity, -6);
 });
 
 test('idempotent replay returns the first result without repeating operation', () => {

@@ -8,11 +8,14 @@ import {
   IdempotentOperationType,
   InventoryMovementType,
   Plant,
+  StockStatus,
 } from "@prisma/client";
 import { PrismaService } from "../../config/prisma.service";
 import { DomainError, DomainErrorCode } from "../../common/errors/domain-error";
 import { runIdempotent } from "../../common/idempotency/idempotency.util";
+import { HttpStatus } from "@nestjs/common";
 import { AdjustStockDto } from "./dto/adjust-stock.dto";
+import { StockCountDto } from "./dto/stock-count.dto";
 import { CreatePlantDto } from "./dto/create-plant.dto";
 import { UpdatePlantDto } from "./dto/update-plant.dto";
 
@@ -93,6 +96,7 @@ export class PlantsService {
         vendorPrice: true,
         retailPrice: true,
         currentStock: true,
+        stockStatus: true,
         updatedAt: true,
       },
       orderBy: { name: "asc" },
@@ -102,6 +106,8 @@ export class PlantsService {
   async getLowStockItems(threshold: number) {
     return this.prisma.plant.findMany({
       where: {
+        // Only physically counted plants can be a confirmed shortage.
+        stockStatus: StockStatus.TRACKED,
         currentStock: {
           lte: Math.max(0, threshold),
         },
@@ -174,19 +180,21 @@ export class PlantsService {
             );
           }
 
-          const stockGuards = [
-            ...(dto.expectedStock === undefined
-              ? []
-              : [{ currentStock: dto.expectedStock }]),
-            ...(dto.quantity < 0
-              ? [{ currentStock: { gte: Math.abs(dto.quantity) } }]
-              : []),
-          ];
+          const movementType = dto.movementType ?? InventoryMovementType.ADJUSTMENT;
+          if (movementType === InventoryMovementType.DAMAGE && dto.quantity > 0) {
+            throw new DomainError(
+              DomainErrorCode.InvalidStockOperation,
+              "A damage adjustment cannot increase stock",
+            );
+          }
 
+          // Recorded stock may go negative; only the optional expectedStock guards the update.
           const updateResult = await tx.plant.updateMany({
             where: {
               id,
-              ...(stockGuards.length === 0 ? {} : { AND: stockGuards }),
+              ...(dto.expectedStock === undefined
+                ? {}
+                : { currentStock: dto.expectedStock }),
             },
             data: {
               currentStock: {
@@ -202,19 +210,9 @@ export class PlantsService {
               throw new NotFoundException(`Plant with id ${id} not found`);
             }
 
-            if (
-              dto.expectedStock !== undefined &&
-              plant.currentStock !== dto.expectedStock
-            ) {
-              throw new DomainError(
-                DomainErrorCode.StaleInventoryState,
-                "Inventory changed since the request was prepared",
-              );
-            }
-
             throw new DomainError(
-              DomainErrorCode.InsufficientStock,
-              "Adjustment would make stock negative",
+              DomainErrorCode.StaleInventoryState,
+              "Inventory changed since the request was prepared",
             );
           }
 
@@ -225,10 +223,7 @@ export class PlantsService {
           await tx.inventoryMovement.create({
             data: {
               itemId: id,
-              type:
-                dto.quantity < 0
-                  ? InventoryMovementType.DAMAGE
-                  : InventoryMovementType.ADJUSTMENT,
+              type: movementType,
               quantity: dto.quantity,
               notes: dto.reason,
               createdBy: actorId,
@@ -236,6 +231,65 @@ export class PlantsService {
           });
 
           return updatedPlant;
+        },
+      ),
+    );
+  }
+
+  // Physical count: the counted quantity is absolute. expectedStock is compared with the row locked
+  // here, so a count prepared against outdated stock cannot overwrite a concurrent change. Limitation:
+  // intervening movements that net back to the same quantity are not detectable.
+  async stockCount(id: string, dto: StockCountDto, actorId: string) {
+    return this.prisma.$transaction(async (tx) =>
+      runIdempotent(
+        tx,
+        IdempotentOperationType.INVENTORY_ADJUSTMENT,
+        dto.requestId,
+        async () => {
+          const [plant] = await tx.$queryRaw<Array<{ currentStock: number }>>`
+            SELECT "currentStock" FROM "Plant" WHERE "id" = ${id} FOR NO KEY UPDATE`;
+          if (!plant) {
+            throw new DomainError(
+              DomainErrorCode.PlantNotFound,
+              `Plant ${id} does not exist`,
+              HttpStatus.NOT_FOUND,
+            );
+          }
+          if (plant.currentStock !== dto.expectedStock) {
+            throw new DomainError(
+              DomainErrorCode.StaleInventoryState,
+              "Inventory changed since the count was prepared",
+            );
+          }
+
+          const difference = dto.countedQuantity - plant.currentStock;
+          await tx.plant.update({
+            where: { id },
+            data: {
+              currentStock: dto.countedQuantity,
+              stockStatus: StockStatus.TRACKED,
+              updatedBy: actorId,
+            },
+          });
+          const movement = await tx.inventoryMovement.create({
+            data: {
+              itemId: id,
+              type: InventoryMovementType.PHYSICAL_COUNT,
+              quantity: difference,
+              countedQuantity: dto.countedQuantity,
+              notes: dto.reason ?? "Physical stock count",
+              createdBy: actorId,
+            },
+          });
+
+          return {
+            plantId: id,
+            stockStatus: StockStatus.TRACKED,
+            previousRecordedStock: plant.currentStock,
+            countedQuantity: dto.countedQuantity,
+            difference,
+            movementId: movement.id,
+          };
         },
       ),
     );

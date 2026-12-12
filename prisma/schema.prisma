@@ -75,6 +75,7 @@ model Plant {
   vendorPrice  Float
   retailPrice  Float?
   currentStock Int      @default(0)
+  stockStatus  StockStatus @default(UNVERIFIED)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
   createdBy    String?
@@ -197,6 +198,7 @@ model InventoryMovement {
   sessionId String?
   type      InventoryMovementType
   quantity  Int
+  countedQuantity Int?
   notes     String?
   createdBy String?
   createdAt DateTime              @default(now())
@@ -301,6 +303,24 @@ model MediaAsset {
   products            Product[]            @relation("ProductMedia")
   gardeningServices   GardeningService[]   @relation("GardeningServiceMedia")
   galleryItems        GalleryItem[]
+  heroSlide           HeroSlide?
+}
+
+// Homepage carousel. The migration also adds CHECK constraints, which Prisma
+// cannot express: focalX and focalY within 0..1, sortOrder not negative.
+model HeroSlide {
+  id           String   @id @default(uuid())
+  mediaAssetId String   @unique
+  sortOrder    Int
+  enabled      Boolean  @default(false)
+  focalX       Float    @default(0.5)
+  focalY       Float    @default(0.5)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  mediaAsset MediaAsset @relation(fields: [mediaAssetId], references: [id], onDelete: Restrict)
+
+  @@index([enabled, sortOrder])
 }
 
 model GalleryItem {
@@ -417,6 +437,13 @@ enum InventoryMovementType {
   DAMAGE
   ADJUSTMENT
   PURCHASE
+  PHYSICAL_COUNT
+}
+
+// UNVERIFIED: recorded stock was never physically counted. TRACKED: a physical count set the baseline.
+enum StockStatus {
+  UNVERIFIED
+  TRACKED
 }
 
 enum IdempotentOperationType {

@@ -10,6 +10,7 @@ export enum DomainErrorCode {
   OverpaymentNotAllowed = "OVERPAYMENT_NOT_ALLOWED",
   InvalidReturnQuantity = "INVALID_RETURN_QUANTITY",
   NotFound = "NOT_FOUND",
+  PlantNotFound = "PLANT_NOT_FOUND",
 }
 
 export class DomainError extends HttpException {

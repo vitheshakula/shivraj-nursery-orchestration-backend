@@ -7,7 +7,6 @@ import {
   IsOptional,
   IsPositive,
   IsString,
-  Min,
   ValidateNested,
 } from "class-validator";
 
@@ -21,10 +20,10 @@ export class CreateIssueItemDto {
   @IsPositive()
   quantity!: number;
 
+  /** Deprecated for issuance: accepted for client compatibility and ignored. */
   @IsOptional()
   @Type(() => Number)
   @IsInt()
-  @Min(0)
   expectedStock?: number;
 }
 

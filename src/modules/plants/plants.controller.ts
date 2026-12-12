@@ -13,6 +13,7 @@ import {
 } from "@nestjs/common";
 import { CreatePlantDto } from "./dto/create-plant.dto";
 import { AdjustStockDto } from "./dto/adjust-stock.dto";
+import { StockCountDto } from "./dto/stock-count.dto";
 import { PlantsService } from "./plants.service";
 import { Role } from "@prisma/client";
 import { Roles } from "../auth/decorators/roles.decorator";
@@ -86,6 +87,16 @@ export class PlantsController {
     @CurrentUser() actor: AuthenticatedUser,
   ) {
     return this.plantsService.adjustStock(id, dto, actor.id);
+  }
+
+  @Post(":id/stock-count")
+  @Roles(Role.ADMIN, Role.MANAGER)
+  async stockCount(
+    @Param("id") id: string,
+    @Body() dto: StockCountDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.plantsService.stockCount(id, dto, actor.id);
   }
 
   @Patch(":id")

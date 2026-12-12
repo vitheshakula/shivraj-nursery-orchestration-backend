@@ -12,6 +12,7 @@ export class ReconciliationService {
           id: true,
           name: true,
           currentStock: true,
+          stockStatus: true,
           updatedAt: true,
         },
         orderBy: { name: 'asc' },
@@ -34,6 +35,7 @@ export class ReconciliationService {
       return {
         itemId: plant.id,
         name: plant.name,
+        stockStatus: plant.stockStatus,
         storedStock: plant.currentStock,
         movementDerivedStock,
         discrepancy,

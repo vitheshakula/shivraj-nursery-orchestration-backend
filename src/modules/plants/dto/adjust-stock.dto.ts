@@ -1,5 +1,5 @@
 import { Type } from "class-transformer";
-import { IsInt, IsNotEmpty, IsOptional, IsString } from "class-validator";
+import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString } from "class-validator";
 
 export class AdjustStockDto {
   @Type(() => Number)
@@ -9,6 +9,11 @@ export class AdjustStockDto {
   @IsString()
   @IsNotEmpty()
   reason!: string;
+
+  /** Defaults to ADJUSTMENT. DAMAGE is only for actual plant damage and must reduce stock. */
+  @IsOptional()
+  @IsIn(["ADJUSTMENT", "DAMAGE"])
+  movementType?: "ADJUSTMENT" | "DAMAGE";
 
   @IsOptional()
   @IsString()

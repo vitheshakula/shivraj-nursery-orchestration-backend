@@ -1,10 +1,11 @@
-import { Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { HttpStatus, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import {
   IdempotentOperationType,
   InventoryMovementType,
   LedgerEntryType,
   Prisma,
   SessionStatus,
+  StockStatus,
 } from "@prisma/client";
 import { PrismaService } from "../../config/prisma.service";
 import { DomainError, DomainErrorCode } from "../../common/errors/domain-error";
@@ -142,15 +143,13 @@ export class SessionsService {
             dto.items,
           );
           const plantIds = Object.keys(requestedQuantityByPlant);
-          const expectedStockByPlant = this.groupExpectedStockByPlant(
-            dto.items,
-          );
 
           await this.ensurePlantsExist(tx, plantIds);
-          await this.decrementStockForIssue(
+          // Soft stock: recorded stock never blocks an issue (dto.expectedStock is deprecated
+          // for issuance and ignored). The warnings only report what the database now holds.
+          const stockWarnings = await this.decrementStockForIssue(
             tx,
             requestedQuantityByPlant,
-            expectedStockByPlant,
           );
 
           const createData = dto.items.map((item) => ({
@@ -181,6 +180,7 @@ export class SessionsService {
               (sum, quantity) => sum + quantity,
               0,
             ),
+            stockWarnings,
           };
         },
       ),
@@ -563,65 +563,40 @@ export class SessionsService {
     }, {});
   }
 
-  private groupExpectedStockByPlant(
-    items: Array<{ plantId: string; expectedStock?: number }>,
-  ) {
-    return items.reduce<Record<string, number>>((acc, item) => {
-      if (item.expectedStock !== undefined) {
-        acc[item.plantId] = item.expectedStock;
-      }
-      return acc;
-    }, {});
-  }
-
+  // Atomic decrement per plant, in ascending plant id (the documented lock order). The returned row
+  // is the database's own result, so concurrent issues cannot make the warning disagree with stock.
   private async decrementStockForIssue(
     client: Prisma.TransactionClient,
     requestedQuantityByPlant: Record<string, number>,
-    expectedStockByPlant: Record<string, number>,
   ) {
+    const stockWarnings: Array<{
+      plantId: string;
+      stockStatus: StockStatus;
+      recordedStockBefore: number;
+      recordedStockAfter: number;
+    }> = [];
+
     for (const [plantId, quantity] of this.inLockOrder(
       requestedQuantityByPlant,
     )) {
-      const guards = [
-        { currentStock: { gte: quantity } },
-        ...(expectedStockByPlant[plantId] === undefined
-          ? []
-          : [{ currentStock: expectedStockByPlant[plantId] }]),
-      ];
-
-      const result = await client.plant.updateMany({
-        where: {
-          id: plantId,
-          AND: guards,
-        },
-        data: {
-          currentStock: {
-            decrement: quantity,
-          },
-        },
+      const plant = await client.plant.update({
+        where: { id: plantId },
+        data: { currentStock: { decrement: quantity } },
+        select: { currentStock: true, stockStatus: true },
       });
 
-      if (result.count === 1) {
-        continue;
+      // Only a physically counted plant can truthfully be "short"; unverified stock is unknown.
+      if (plant.stockStatus === StockStatus.TRACKED && plant.currentStock < 0) {
+        stockWarnings.push({
+          plantId,
+          stockStatus: plant.stockStatus,
+          recordedStockBefore: plant.currentStock + quantity,
+          recordedStockAfter: plant.currentStock,
+        });
       }
-
-      const plant = await client.plant.findUnique({ where: { id: plantId } });
-      if (
-        plant &&
-        expectedStockByPlant[plantId] !== undefined &&
-        plant.currentStock !== expectedStockByPlant[plantId]
-      ) {
-        throw new DomainError(
-          DomainErrorCode.StaleInventoryState,
-          `Inventory changed for plant ${plantId}`,
-        );
-      }
-
-      throw new DomainError(
-        DomainErrorCode.InsufficientStock,
-        `Insufficient stock for plant ${plantId}`,
-      );
     }
+
+    return stockWarnings;
   }
 
   private calculateSessionTotals(
@@ -694,8 +669,9 @@ export class SessionsService {
 
     if (missingPlantId) {
       throw new DomainError(
-        DomainErrorCode.InsufficientStock,
+        DomainErrorCode.PlantNotFound,
         `Plant ${missingPlantId} does not exist`,
+        HttpStatus.NOT_FOUND,
       );
     }
   }
