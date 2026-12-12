@@ -14,6 +14,13 @@ import { IssueItemsDto } from "./dto/issue-items.dto";
 import { ReturnItemsDto } from "./dto/return-items.dto";
 import { StartSessionDto } from "./dto/start-session.dto";
 
+// Partial unique index (see migration 20261212000100): one ACTIVE session per vendor.
+const ACTIVE_SESSION_INDEX = "Session_vendorId_active_key";
+
+// Lock order for session mutations, always in this order so transactions cannot deadlock:
+//   request advisory lock -> Session row (FOR NO KEY UPDATE) -> Plant rows (ascending id) -> Vendor row.
+// FOR NO KEY UPDATE serialises issue/return/close of one session without blocking the key-share
+// locks that foreign keys (payments, ledger, issue rows) take on the same Session row.
 @Injectable()
 export class SessionsService {
   private readonly logger = new Logger(SessionsService.name);
@@ -82,19 +89,45 @@ export class SessionsService {
       return activeSession;
     }
 
-    const session = await this.prisma.session.create({
-      data: {
-        vendorId: data.vendorId,
-        status: SessionStatus.ACTIVE,
-        createdBy: actorId,
-      },
-    });
+    try {
+      const session = await this.prisma.session.create({
+        data: {
+          vendorId: data.vendorId,
+          status: SessionStatus.ACTIVE,
+          createdBy: actorId,
+        },
+      });
 
-    this.logger.log(
-      `Session started: sessionId=${session.id} vendorId=${session.vendorId}`,
+      this.logger.log(
+        `Session started: sessionId=${session.id} vendorId=${session.vendorId}`,
+      );
+
+      return session;
+    } catch (error) {
+      // A concurrent start won: the unique index rejected this insert, so return the winner.
+      if (this.isActiveSessionConflict(error)) {
+        const winner = await this.prisma.session.findFirst({
+          where: { vendorId: data.vendorId, status: SessionStatus.ACTIVE },
+        });
+        if (winner) {
+          return winner;
+        }
+      }
+      throw error;
+    }
+  }
+
+  private isActiveSessionConflict(error: unknown) {
+    if (
+      !(error instanceof Prisma.PrismaClientKnownRequestError) ||
+      error.code !== "P2002"
+    ) {
+      return false;
+    }
+    const target = error.meta?.target;
+    return (Array.isArray(target) ? target : [target]).some(
+      (name) => name === ACTIVE_SESSION_INDEX || name === "vendorId",
     );
-
-    return session;
   }
 
   async issueItems(sessionId: string, dto: IssueItemsDto, actorId: string) {
@@ -218,7 +251,7 @@ export class SessionsService {
           }));
 
           await tx.returnItem.createMany({ data: createData });
-          for (const [plantId, quantity] of Object.entries(
+          for (const [plantId, quantity] of this.inLockOrder(
             requestedReturnByPlant,
           )) {
             await tx.plant.update({
@@ -267,17 +300,23 @@ export class SessionsService {
         IdempotentOperationType.SESSION_CLOSE,
         dto.requestId,
         async () => {
-          const session = await tx.session.findUnique({
-            where: { id: sessionId },
-          });
-
-          if (!session) {
-            throw new NotFoundException("Session not found");
-          }
+          const session = await this.lockSession(tx, sessionId);
 
           this.assertTransitionAllowed(session.status, SessionStatus.CLOSED);
 
+          const existingCharge = await tx.ledgerEntry.findFirst({
+            where: { sessionId, type: LedgerEntryType.SESSION_DUE },
+            select: { id: true },
+          });
+          if (existingCharge) {
+            throw new DomainError(
+              DomainErrorCode.InvalidSessionState,
+              "Session already has a session charge and cannot be billed again",
+            );
+          }
+
           const summary = await this.buildSessionSummary(tx, sessionId);
+          this.assertNoOverReturn(summary);
           const closedAt = new Date();
 
           const updatedSession = await tx.session.update({
@@ -439,17 +478,26 @@ export class SessionsService {
     };
   }
 
-  private async ensureSessionCanMutate(
-    client: PrismaService | Prisma.TransactionClient,
-    sessionId: string,
-  ) {
-    const session = await client.session.findUnique({
-      where: { id: sessionId },
-    });
+  // Takes the row lock before the state is read, so the status checked here cannot change
+  // until this transaction ends. Under READ COMMITTED the locking read returns the latest
+  // committed row, including a close that finished while this call was waiting.
+  private async lockSession(tx: Prisma.TransactionClient, sessionId: string) {
+    const [session] = await tx.$queryRaw<
+      Array<{ id: string; vendorId: string; status: SessionStatus }>
+    >`SELECT "id", "vendorId", "status" FROM "Session" WHERE "id" = ${sessionId} FOR NO KEY UPDATE`;
 
     if (!session) {
       throw new NotFoundException("Session not found");
     }
+
+    return session;
+  }
+
+  private async ensureSessionCanMutate(
+    tx: Prisma.TransactionClient,
+    sessionId: string,
+  ) {
+    const session = await this.lockSession(tx, sessionId);
 
     if (session.status !== SessionStatus.ACTIVE) {
       throw new DomainError(
@@ -487,6 +535,25 @@ export class SessionsService {
     );
   }
 
+  private inLockOrder(quantityByPlant: Record<string, number>) {
+    return Object.entries(quantityByPlant).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+  }
+
+  // Historical over-returns are reported, never clamped to zero or billed as a negative amount.
+  private assertNoOverReturn(summary: {
+    plants: Array<{ plantId: string; sold: number }>;
+  }) {
+    const invalid = summary.plants.find((plant) => plant.sold < 0);
+    if (invalid) {
+      throw new DomainError(
+        DomainErrorCode.InvalidReturnQuantity,
+        `Returned quantity exceeds issued quantity for plant ${invalid.plantId}; correct the session records before closing`,
+      );
+    }
+  }
+
   private groupQuantitiesByPlant(
     items: Array<{ plantId: string; quantity: number }>,
   ) {
@@ -512,7 +579,7 @@ export class SessionsService {
     requestedQuantityByPlant: Record<string, number>,
     expectedStockByPlant: Record<string, number>,
   ) {
-    for (const [plantId, quantity] of Object.entries(
+    for (const [plantId, quantity] of this.inLockOrder(
       requestedQuantityByPlant,
     )) {
       const guards = [

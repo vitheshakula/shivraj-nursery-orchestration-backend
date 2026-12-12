@@ -39,7 +39,6 @@ test("SessionsService.startSession on real PostgreSQL", { skip }, async (t) => {
 
   await t.test(
     "forced interleaving: two concurrent starts leave exactly one ACTIVE session (approved rule: one per vendor)",
-    { todo: "AC-09: startSession is check-then-create with no unique constraint. Expected to fail until fixed." },
     async () => {
       await db.reset();
       const user = await db.fixtures.user();
@@ -52,6 +51,7 @@ test("SessionsService.startSession on real PostgreSQL", { skip }, async (t) => {
       const active = await activeFor(vendor.id);
       assert.equal(active.length, 1, `expected one ACTIVE session, found ${active.length}`);
       assert.equal(first.id, second.id, "both calls must resolve to the same session");
+      assert.equal(await db.prisma.session.count(), 1, "no unrelated session may be created");
     },
   );
 
