@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../config/prisma.service';
+import { mapMoney, moneyToNumber } from '../../common/money/money';
 
 @Injectable()
 export class ReconciliationService {
@@ -65,21 +67,22 @@ export class ReconciliationService {
     ]);
 
     const ledgerBalanceByVendor = new Map(
-      ledgerGroups.map((item) => [item.vendorId, item._sum?.amount ?? 0]),
+      ledgerGroups.map((item) => [item.vendorId, item._sum?.amount ?? new Prisma.Decimal(0)]),
     );
 
     return vendors.map((vendor) => {
-      const ledgerDerivedBalance = ledgerBalanceByVendor.get(vendor.id) ?? 0;
-      const discrepancy = vendor.balance - ledgerDerivedBalance;
+      const ledgerDerivedBalance = ledgerBalanceByVendor.get(vendor.id) ?? new Prisma.Decimal(0);
+      // Exact Decimal comparison: any difference at all is drift, there is no tolerance.
+      const discrepancy = vendor.balance.minus(ledgerDerivedBalance);
 
       return {
         vendorId: vendor.id,
         name: vendor.name,
         phone: vendor.phone,
-        storedBalance: vendor.balance,
-        ledgerDerivedBalance,
-        discrepancy,
-        hasDrift: Math.abs(discrepancy) > 0.0001,
+        storedBalance: moneyToNumber(vendor.balance),
+        ledgerDerivedBalance: moneyToNumber(ledgerDerivedBalance),
+        discrepancy: moneyToNumber(discrepancy),
+        hasDrift: !discrepancy.isZero(),
         updatedAt: vendor.updatedAt,
       };
     });
@@ -143,7 +146,10 @@ export class ReconciliationService {
 
     return {
       inventoryAdjustments,
-      ledgerCorrections,
+      ledgerCorrections: ledgerCorrections.map((entry) => ({
+        ...mapMoney(entry, 'amount'),
+        vendor: mapMoney(entry.vendor, 'balance'),
+      })),
     };
   }
 }

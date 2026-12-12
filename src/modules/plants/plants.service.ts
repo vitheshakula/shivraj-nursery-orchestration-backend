@@ -7,26 +7,27 @@ import {
 import {
   IdempotentOperationType,
   InventoryMovementType,
-  Plant,
+  Prisma,
   StockStatus,
 } from "@prisma/client";
 import { PrismaService } from "../../config/prisma.service";
 import { DomainError, DomainErrorCode } from "../../common/errors/domain-error";
 import { runIdempotent } from "../../common/idempotency/idempotency.util";
 import { HttpStatus } from "@nestjs/common";
+import { mapMoney, toUnitPrice } from "../../common/money/money";
 import { AdjustStockDto } from "./dto/adjust-stock.dto";
 import { StockCountDto } from "./dto/stock-count.dto";
 import { CreatePlantDto } from "./dto/create-plant.dto";
 import { UpdatePlantDto } from "./dto/update-plant.dto";
 
+const mapPlant = <T extends { vendorPrice: Prisma.Decimal; retailPrice: Prisma.Decimal | null }>(plant: T) =>
+  mapMoney(plant, "vendorPrice", "retailPrice");
+
 @Injectable()
 export class PlantsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async create(
-    createPlantDto: CreatePlantDto,
-    actorId: string,
-  ): Promise<Plant> {
+  async create(createPlantDto: CreatePlantDto, actorId: string) {
     const category = await this.prisma.category.findUnique({
       where: { id: createPlantDto.categoryId },
     });
@@ -35,12 +36,20 @@ export class PlantsService {
       throw new BadRequestException("Invalid categoryId provided");
     }
 
-    const { initialStock = 0, ...plantData } = createPlantDto;
+    const { initialStock = 0, vendorPrice, retailPrice, ...plantData } = createPlantDto;
+    // The DTO yields Decimals; direct callers may pass numbers or strings. Same rules either way.
+    const prices = {
+      vendorPrice: toUnitPrice(vendorPrice, "vendorPrice"),
+      ...(retailPrice === undefined || retailPrice === null
+        ? {}
+        : { retailPrice: toUnitPrice(retailPrice, "retailPrice") }),
+    };
 
     return this.prisma.$transaction(async (tx) => {
       const plant = await tx.plant.create({
         data: {
           ...plantData,
+          ...prices,
           currentStock: initialStock,
           createdBy: actorId,
           updatedBy: actorId,
@@ -59,23 +68,28 @@ export class PlantsService {
         });
       }
 
-      return plant;
+      return mapPlant(plant);
     });
   }
 
-  async findAll(page: number, limit: number): Promise<Plant[]> {
+  async findAll(page: number, limit: number) {
     const safePage = Math.max(1, page);
     const safeLimit = Math.max(1, limit);
     const skip = (safePage - 1) * safeLimit;
 
-    return this.prisma.plant.findMany({
+    const plants = await this.prisma.plant.findMany({
       skip,
       take: safeLimit,
       orderBy: { createdAt: "desc" },
     });
+    return plants.map(mapPlant);
   }
 
-  async findOne(id: string): Promise<Plant> {
+  async findOne(id: string) {
+    return mapPlant(await this.findOneRow(id));
+  }
+
+  private async findOneRow(id: string) {
     const plant = await this.prisma.plant.findUnique({
       where: { id },
     });
@@ -88,7 +102,7 @@ export class PlantsService {
   }
 
   async getStockSummary() {
-    return this.prisma.plant.findMany({
+    const rows = await this.prisma.plant.findMany({
       select: {
         id: true,
         name: true,
@@ -101,10 +115,11 @@ export class PlantsService {
       },
       orderBy: { name: "asc" },
     });
+    return rows.map(mapPlant);
   }
 
   async getLowStockItems(threshold: number) {
-    return this.prisma.plant.findMany({
+    const rows = await this.prisma.plant.findMany({
       where: {
         // Only physically counted plants can be a confirmed shortage.
         stockStatus: StockStatus.TRACKED,
@@ -114,6 +129,7 @@ export class PlantsService {
       },
       orderBy: [{ currentStock: "asc" }, { name: "asc" }],
     });
+    return rows.map(mapPlant);
   }
 
   async getMovementHistory(itemId?: string, limit = 100) {
@@ -240,7 +256,7 @@ export class PlantsService {
             },
           });
 
-          return updatedPlant;
+          return mapPlant(updatedPlant);
         },
       ),
     );
@@ -315,7 +331,7 @@ export class PlantsService {
   }
 
   async update(id: string, dto: UpdatePlantDto, actorId: string) {
-    await this.findOne(id);
+    await this.findOneRow(id);
     if (dto.categoryId) {
       const category = await this.prisma.category.findUnique({
         where: { id: dto.categoryId },
@@ -324,16 +340,28 @@ export class PlantsService {
       if (!category) throw new BadRequestException("Invalid categoryId provided");
     }
 
-    return this.prisma.plant.update({
+    // null/undefined vendorPrice means "no change" (required column); retailPrice null clears it.
+    const vendorPrice =
+      dto.vendorPrice === undefined || dto.vendorPrice === null
+        ? undefined
+        : toUnitPrice(dto.vendorPrice, "vendorPrice");
+    const retailPrice =
+      dto.retailPrice === undefined || dto.retailPrice === null
+        ? dto.retailPrice
+        : toUnitPrice(dto.retailPrice, "retailPrice");
+
+    // A row update takes the plant row lock, so it serialises against concurrent issuance.
+    const plant = await this.prisma.plant.update({
       where: { id },
       data: {
         ...(dto.name === undefined ? {} : { name: dto.name.trim() }),
         ...(dto.categoryId === undefined ? {} : { categoryId: dto.categoryId }),
-        ...(dto.vendorPrice === undefined ? {} : { vendorPrice: dto.vendorPrice }),
-        ...(dto.retailPrice === undefined ? {} : { retailPrice: dto.retailPrice }),
+        ...(vendorPrice === undefined ? {} : { vendorPrice }),
+        ...(retailPrice === undefined ? {} : { retailPrice }),
         updatedBy: actorId,
       },
     });
+    return mapPlant(plant);
   }
 
   async delete(id: string) {

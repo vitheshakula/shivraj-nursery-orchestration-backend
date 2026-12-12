@@ -51,7 +51,7 @@ test("Idempotency on real PostgreSQL", { skip }, async (t) => {
     service.create({ vendorId: vendor.id, amount, mode: "CASH", ...(requestId ? { requestId } : {}) }, actor.id);
   const issueTo = (w, quantity, requestId, plant = w.plant, session = w.session, actor = w.userA, service = sessionsFor()) =>
     service.issueItems(session.id, { items: [{ plantId: plant.id, quantity }], ...(requestId ? { requestId } : {}) }, actor.id);
-  const vendorBalance = async (vendor) => (await db.prisma.vendor.findUnique({ where: { id: vendor.id } })).balance;
+  const vendorBalance = async (vendor) => Number((await db.prisma.vendor.findUnique({ where: { id: vendor.id } })).balance);
   const stockOf = async (plant) => (await db.prisma.plant.findUnique({ where: { id: plant.id } })).currentStock;
   const paymentRows = (vendor) => db.prisma.payment.count({ where: { vendorId: vendor.id } });
   const ledgerRows = (vendor, type) => db.prisma.ledgerEntry.count({ where: { vendorId: vendor.id, ...(type ? { type } : {}) } });
@@ -294,7 +294,7 @@ test("Idempotency on real PostgreSQL", { skip }, async (t) => {
     const paid = result("payment");
     const payments = await paymentRows(w.vendor);
     const balance = await vendorBalance(w.vendor);
-    const ledgerSum = (await db.prisma.ledgerEntry.findMany({ where: { vendorId: w.vendor.id } })).reduce((total, e) => total + e.amount, 0);
+    const ledgerSum = (await db.prisma.ledgerEntry.findMany({ where: { vendorId: w.vendor.id } })).reduce((total, e) => total + Number(e.amount), 0);
     assert.equal(balance, 100 + ledgerSum, "vendor balance must equal opening balance plus ledger");
     assert.equal(await ledgerRows(w.vendor, "SESSION_DUE"), 1);
     if (paid.status === "fulfilled") {

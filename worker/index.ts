@@ -14,6 +14,8 @@ export class ApiContainer extends Container {
     JWT_SECRET: workerEnv.JWT_SECRET,
     JWT_EXPIRES_IN: workerEnv.JWT_EXPIRES_IN,
     CORS_ORIGINS: workerEnv.CORS_ORIGINS,
+    // The container is reachable only through this Worker, so Cloudflare's client-IP header can be trusted.
+    CLIENT_IP_SOURCE: "cf-connecting-ip",
     MEDIA_STORAGE_PROVIDER: workerEnv.MEDIA_STORAGE_PROVIDER,
     MEDIA_R2_ACCOUNT_ID: workerEnv.MEDIA_R2_ACCOUNT_ID,
     MEDIA_R2_ACCESS_KEY_ID: workerEnv.MEDIA_R2_ACCESS_KEY_ID,

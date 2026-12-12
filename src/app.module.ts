@@ -2,7 +2,12 @@ import { MiddlewareConsumer, Module, NestModule } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { APP_GUARD } from "@nestjs/core";
 import { ThrottlerModule } from "@nestjs/throttler";
-import { ClientIpThrottlerGuard } from "./common/guards/client-ip-throttler.guard";
+import {
+  ClientIpThrottlerGuard,
+  loginAccountTracker,
+  skipUnlessLoginAccountThrottle,
+} from "./common/guards/client-ip-throttler.guard";
+import { readClientIpSource } from "./common/security/security-config";
 import { PrismaModule } from "./config/prisma.module";
 import { AnalyticsModule } from "./modules/analytics/analytics.module";
 import { AuthModule } from "./modules/auth/auth.module";
@@ -24,7 +29,20 @@ import { HealthController } from "./health.controller";
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
-    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }]),
+    ThrottlerModule.forRootAsync({
+      useFactory: () => [
+        { name: "default", ttl: 60_000, limit: 120 },
+        // Login only (see @LoginAccountThrottle): 5 attempts a minute per client and account, so staff
+        // sharing one connection are not locked out by each other's typos.
+        {
+          name: "login-account",
+          ttl: 60_000,
+          limit: 5,
+          skipIf: skipUnlessLoginAccountThrottle,
+          getTracker: loginAccountTracker(readClientIpSource()),
+        },
+      ],
+    }),
     PrismaModule,
     AnalyticsModule,
     AuthModule,

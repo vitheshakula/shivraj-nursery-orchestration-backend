@@ -54,8 +54,9 @@ test("Session lifecycle on real PostgreSQL", { skip }, async (t) => {
     return {
       issued: issued._sum.quantity ?? 0,
       returned: returned._sum.quantity ?? 0,
-      ledger,
-      vendor,
+      // Money columns are Decimal(12,2); these tests compare whole-number amounts as JS numbers.
+      ledger: ledger.map((entry) => ({ ...entry, amount: Number(entry.amount) })),
+      vendor: { ...vendor, balance: Number(vendor.balance) },
       plant,
       session,
       idempotency,
@@ -299,7 +300,8 @@ test("Session lifecycle on real PostgreSQL", { skip }, async (t) => {
   await t.test("T6 a failure while closing rolls back session, ledger, balance and idempotency record", async () => {
     const s = await seed({ issue: 10, returned: 3 });
     const requestId = crypto.randomUUID();
-    const service = hooked("vendor", "update", forcedFailure); // fails after session update and ledger insert
+    // The balance increment is now one atomic updateMany (it carries the range check).
+    const service = hooked("vendor", "updateMany", forcedFailure); // fails after session update and ledger insert
     await assert.rejects(service.closeSession(s.session.id, { requestId }, s.user.id), /forced failure/);
     const snap = await snapshot(s);
     assert.equal(snap.session.status, "ACTIVE");

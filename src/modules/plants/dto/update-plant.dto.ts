@@ -1,12 +1,12 @@
-import { Transform, Type } from "class-transformer";
+import { Transform } from "class-transformer";
+import { Prisma } from "@prisma/client";
+import { MoneyField } from "../../../common/money/money.decorator";
 import {
   IsNotEmpty,
-  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
   MaxLength,
-  Min,
   ValidateIf,
 } from "class-validator";
 
@@ -25,15 +25,11 @@ export class UpdatePlantDto {
   categoryId?: string;
 
   @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  vendorPrice?: number;
+  @MoneyField({ min: "0", max: "99999.99" })
+  vendorPrice?: Prisma.Decimal;
 
   @IsOptional()
   @ValidateIf((_dto, value) => value !== null)
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  retailPrice?: number | null;
+  @MoneyField({ min: "0", max: "99999.99" })
+  retailPrice?: Prisma.Decimal | null;
 }

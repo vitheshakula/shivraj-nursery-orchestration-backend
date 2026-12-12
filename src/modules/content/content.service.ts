@@ -1,10 +1,13 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
+import { createHash } from "node:crypto";
 import { PrismaService } from "../../config/prisma.service";
+import { mapMoney } from "../../common/money/money";
 import { CreateGardeningServiceDto } from "./dto/create-gardening-service.dto";
 import { CreatePublicPlantProfileDto } from "./dto/create-public-plant-profile.dto";
 import { CreateProductDto } from "./dto/create-product.dto";
@@ -15,6 +18,7 @@ import { UpsertSiteSettingsDto } from "./dto/upsert-site-settings.dto";
 import { CreateGalleryItemDto } from "./dto/create-gallery-item.dto";
 import { ListPublicGalleryDto } from "./dto/list-public-gallery.dto";
 import { UpdateGalleryItemDto } from "./dto/update-gallery-item.dto";
+import { ReplaceHeroSlidesDto } from "./dto/replace-hero-slides.dto";
 import {
   PRISMA_TO_PUBLIC_GALLERY_CATEGORY,
   PUBLIC_TO_PRISMA_GALLERY_CATEGORY,
@@ -172,6 +176,13 @@ const adminPlantProfileSelect = {
   media: { select: contentMediaSelect },
 } as const;
 
+// Admin-only prices leave the service as JSON numbers (null stays null).
+const mapPlantProfile = <
+  T extends { plant: { vendorPrice: Prisma.Decimal; retailPrice: Prisma.Decimal | null } },
+>(
+  profile: T,
+) => ({ ...profile, plant: mapMoney(profile.plant, "vendorPrice", "retailPrice") });
+
 const adminProductSelect = {
   id: true,
   slug: true,
@@ -212,6 +223,60 @@ const publicSiteSettingsSelect = {
   seoDescription: true,
 } as const;
 
+const publicHeroSlideSelect = {
+  id: true,
+  focalX: true,
+  focalY: true,
+  mediaAsset: {
+    select: {
+      url: true,
+      altText: true,
+      caption: true,
+      width: true,
+      height: true,
+    },
+  },
+} as const;
+
+// createdAt and id break ties, so equal positions never swap between requests.
+const heroSlideOrder: Prisma.HeroSlideOrderByWithRelationInput[] = [
+  { sortOrder: "asc" },
+  { createdAt: "asc" },
+  { id: "asc" },
+];
+
+const adminHeroSlideSelect = {
+  id: true,
+  mediaAssetId: true,
+  sortOrder: true,
+  enabled: true,
+  focalX: true,
+  focalY: true,
+  mediaAsset: { select: { url: true, altText: true, caption: true } },
+} as const;
+
+// A floor, not a judgement of quality: rejects blanks, file names and filler words.
+const FILLER_ALT_WORDS = new Set(
+  "at dsc image img photo photograph pic picture placeholder screenshot test untitled whatsapp".split(" "),
+);
+
+function isMeaningfulAltText(altText: string | null | undefined) {
+  const text = altText?.trim() ?? "";
+  if (/\.(jpe?g|png|webp|heic)$/i.test(text)) return false;
+  const words = text.toLowerCase().match(/\p{L}[\p{L}\p{M}]+/gu) ?? [];
+  return words.some((word) => !FILLER_ALT_WORDS.has(word));
+}
+
+// What an editor must not overwrite unseen: which photos, in what order, shown how.
+// Slide ids and timestamps change on every publish, and media text is edited
+// elsewhere, so none of them are inputs.
+function heroRevision(
+  slides: { mediaAssetId: string; enabled: boolean; focalX: number; focalY: number }[],
+) {
+  const configuration = slides.map((s) => [s.mediaAssetId, s.enabled, s.focalX, s.focalY]);
+  return createHash("sha256").update(JSON.stringify(configuration)).digest("hex");
+}
+
 @Injectable()
 export class ContentService {
   constructor(private readonly prisma: PrismaService) {}
@@ -238,6 +303,100 @@ export class ContentService {
       select: publicGardeningServiceSelect,
       orderBy: [{ featured: "desc" }, { name: "asc" }],
     });
+  }
+
+  async listPublicHeroSlides() {
+    const slides = await this.prisma.heroSlide.findMany({
+      where: { enabled: true },
+      select: publicHeroSlideSelect,
+      orderBy: heroSlideOrder,
+    });
+
+    // An unusable URL drops that one slide, not the whole carousel.
+    return slides
+      .filter((slide) => /^https?:\/\//i.test(slide.mediaAsset.url))
+      .map(({ id, focalX, focalY, mediaAsset }) => ({
+        id,
+        imageUrl: mediaAsset.url,
+        alt: mediaAsset.altText,
+        caption: mediaAsset.caption,
+        width: mediaAsset.width,
+        height: mediaAsset.height,
+        focalPoint: { x: focalX, y: focalY },
+      }));
+  }
+
+  // An object rather than a bare array, so fields can be added without breaking clients.
+  async listHeroSlides(client: Prisma.TransactionClient = this.prisma) {
+    const slides = await client.heroSlide.findMany({
+      select: adminHeroSlideSelect,
+      orderBy: heroSlideOrder,
+    });
+    return {
+      revision: heroRevision(slides),
+      slides: slides.map(({ focalX, focalY, mediaAsset, ...slide }) => ({
+        ...slide,
+        imageUrl: mediaAsset.url,
+        alt: mediaAsset.altText,
+        caption: mediaAsset.caption,
+        focalPoint: { x: focalX, y: focalY },
+      })),
+    };
+  }
+
+  /** Publishes the complete carousel: all of it is applied, or none of it. */
+  async replaceHeroSlides({ revision, slides }: ReplaceHeroSlidesDto) {
+    return this.prisma.$transaction(async (tx) => {
+      // One publish at a time. Without this, two replacements can merge,
+      // because neither can delete the other's uncommitted rows.
+      await tx.$queryRaw`
+        WITH publish_lock AS MATERIALIZED (
+          SELECT pg_advisory_xact_lock(hashtextextended('hero-slides', 0))
+        )
+        SELECT 1 AS "locked"
+        FROM publish_lock
+      `;
+
+      // Read after the lock, so it includes any publish this one waited for.
+      const current = await this.listHeroSlides(tx);
+      if (current.revision !== revision) {
+        throw new ConflictException(
+          "The carousel has changed since it was loaded. Reload it before publishing.",
+        );
+      }
+
+      const media = await tx.mediaAsset.findMany({
+        where: { id: { in: slides.map((slide) => slide.mediaAssetId) } },
+        select: { id: true, altText: true },
+      });
+      const altById = new Map(media.map((asset) => [asset.id, asset.altText]));
+
+      slides.forEach(({ mediaAssetId, enabled }, index) => {
+        if (!altById.has(mediaAssetId)) {
+          throw new NotFoundException(`Media asset not found for slide ${index + 1}`);
+        }
+        if (enabled && !isMeaningfulAltText(altById.get(mediaAssetId))) {
+          throw new BadRequestException(
+            `Enabled slide ${index + 1} needs descriptive alternative text on its media asset`,
+          );
+        }
+      });
+
+      await tx.heroSlide.deleteMany();
+      await tx.heroSlide.createMany({
+        data: slides.map(({ mediaAssetId, enabled, focalPoint }, sortOrder) => ({
+          mediaAssetId,
+          sortOrder,
+          enabled: enabled ?? false,
+          focalX: focalPoint?.x ?? 0.5,
+          focalY: focalPoint?.y ?? 0.5,
+        })),
+      });
+
+      return this.listHeroSlides(tx);
+    },
+    // The revision check relies on each statement seeing the latest commit.
+    { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
   async listPublicGallery(query: ListPublicGalleryDto) {
@@ -297,8 +456,8 @@ export class ContentService {
     });
   }
 
-  listPublicPlantProfiles() {
-    return this.prisma.publicPlantProfile.findMany({
+  async listPublicPlantProfiles() {
+    const profiles = await this.prisma.publicPlantProfile.findMany({
       select: adminPlantProfileSelect,
       orderBy: [
         { published: "desc" },
@@ -306,6 +465,7 @@ export class ContentService {
         { plant: { name: "asc" } },
       ],
     });
+    return profiles.map(mapPlantProfile);
   }
 
   async findPublicPlantProfile(id: string) {
@@ -314,7 +474,7 @@ export class ContentService {
       select: adminPlantProfileSelect,
     });
     if (!profile) throw new NotFoundException("Public plant profile not found");
-    return profile;
+    return mapPlantProfile(profile);
   }
 
   async createPublicPlantProfile(dto: CreatePublicPlantProfileDto) {
@@ -327,14 +487,16 @@ export class ContentService {
     const { mediaAssetIds = [], ...profileData } = dto;
     await this.assertMediaAssetsExist(mediaAssetIds);
     try {
-      return await this.prisma.publicPlantProfile.create({
-        data: {
-          ...profileData,
-          publishedAt: dto.published ? new Date() : null,
-          media: { connect: mediaAssetIds.map((id) => ({ id })) },
-        },
-        select: adminPlantProfileSelect,
-      });
+      return mapPlantProfile(
+        await this.prisma.publicPlantProfile.create({
+          data: {
+            ...profileData,
+            publishedAt: dto.published ? new Date() : null,
+            media: { connect: mediaAssetIds.map((id) => ({ id })) },
+          },
+          select: adminPlantProfileSelect,
+        }),
+      );
     } catch (error) {
       this.throwContentConflict(error, "Plant profile slug or plant is already in use");
       throw error;
@@ -346,23 +508,25 @@ export class ContentService {
     const { mediaAssetIds, ...profileData } = dto;
     if (mediaAssetIds !== undefined) await this.assertMediaAssetsExist(mediaAssetIds);
     try {
-      return await this.prisma.publicPlantProfile.update({
-        where: { id },
-        data: {
-          ...profileData,
-          ...(mediaAssetIds === undefined
-            ? {}
-            : { media: { set: mediaAssetIds.map((mediaId) => ({ id: mediaId })) } }),
-          ...(dto.published === undefined
-            ? {}
-            : {
-                publishedAt: dto.published
-                  ? (existing.publishedAt ?? new Date())
-                  : null,
-              }),
-        },
-        select: adminPlantProfileSelect,
-      });
+      return mapPlantProfile(
+        await this.prisma.publicPlantProfile.update({
+          where: { id },
+          data: {
+            ...profileData,
+            ...(mediaAssetIds === undefined
+              ? {}
+              : { media: { set: mediaAssetIds.map((mediaId) => ({ id: mediaId })) } }),
+            ...(dto.published === undefined
+              ? {}
+              : {
+                  publishedAt: dto.published
+                    ? (existing.publishedAt ?? new Date())
+                    : null,
+                }),
+          },
+          select: adminPlantProfileSelect,
+        }),
+      );
     } catch (error) {
       this.throwContentConflict(error, "Plant profile slug is already in use");
       throw error;

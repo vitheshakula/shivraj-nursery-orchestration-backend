@@ -1,6 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import { InventoryMovementType, LedgerEntryType, SessionStatus } from '@prisma/client';
+import { InventoryMovementType, LedgerEntryType, Prisma, SessionStatus } from '@prisma/client';
 import { PrismaService } from '../../config/prisma.service';
+import { mapMoney, moneyToNumber } from '../../common/money/money';
+import { summarizeByPlant } from '../../common/money/lots';
+
+const ZERO = new Prisma.Decimal(0);
 
 type ClosedSessionInfo = {
   id: string;
@@ -9,7 +13,7 @@ type ClosedSessionInfo = {
   vendor: {
     id: string;
     name: string;
-    balance: number;
+    balance: Prisma.Decimal;
   };
 };
 
@@ -49,14 +53,17 @@ export class AnalyticsService {
       }),
     ]);
 
-    let totalSales = 0;
-    for (const session of closedToday) {
-      const summary = await this.buildClosedSessionSummary(session.id);
-      totalSales += summary.totalBill;
-    }
+    // Billed revenue is the SESSION_DUE charge written when each session closed, never a repricing.
+    const billed = await this.prisma.ledgerEntry.aggregate({
+      where: {
+        type: LedgerEntryType.SESSION_DUE,
+        sessionId: { in: closedToday.map((session) => session.id) },
+      },
+      _sum: { amount: true },
+    });
 
     return {
-      totalSales,
+      totalSales: moneyToNumber(billed._sum.amount ?? ZERO),
       activeSessions,
       vendorsWithBalance,
       date: startOfDay,
@@ -65,18 +72,18 @@ export class AnalyticsService {
 
   async getMonthlySales() {
     const analytics = await this.buildClosedSessionAnalytics();
-    const revenueByMonth = new Map<string, number>();
+    const revenueByMonth = new Map<string, Prisma.Decimal>();
 
     for (const session of analytics.sessions) {
       const monthKey = this.formatMonthKey(session.closedAt);
-      const currentRevenue = revenueByMonth.get(monthKey) ?? 0;
-      revenueByMonth.set(monthKey, currentRevenue + (analytics.revenueBySession.get(session.id) ?? 0));
+      const currentRevenue = revenueByMonth.get(monthKey) ?? ZERO;
+      revenueByMonth.set(monthKey, currentRevenue.plus(analytics.revenueBySession.get(session.id) ?? ZERO));
     }
 
     return Array.from(revenueByMonth.entries())
       .map(([month, revenue]) => ({
         month,
-        revenue,
+        revenue: moneyToNumber(revenue),
       }))
       .sort((left, right) => left.month.localeCompare(right.month));
   }
@@ -99,7 +106,8 @@ export class AnalyticsService {
           return right.totalSoldQuantity - left.totalSoldQuantity;
         }
 
-        return (analytics.revenueByPlant.get(right.plantId) ?? 0) - (analytics.revenueByPlant.get(left.plantId) ?? 0);
+        return (analytics.revenueByPlant.get(right.plantId) ?? ZERO)
+          .comparedTo(analytics.revenueByPlant.get(left.plantId) ?? ZERO);
       });
   }
 
@@ -110,8 +118,8 @@ export class AnalyticsService {
       {
         vendorId: string;
         vendorName: string;
-        lifetimeRevenue: number;
-        currentOutstandingBalance: number;
+        lifetimeRevenue: Prisma.Decimal;
+        currentOutstandingBalance: Prisma.Decimal;
       }
     >();
 
@@ -119,17 +127,17 @@ export class AnalyticsService {
       const existing = performanceByVendor.get(session.vendorId) ?? {
         vendorId: session.vendor.id,
         vendorName: session.vendor.name,
-        lifetimeRevenue: 0,
+        lifetimeRevenue: ZERO,
         currentOutstandingBalance: session.vendor.balance,
       };
 
-      existing.lifetimeRevenue += analytics.revenueBySession.get(session.id) ?? 0;
+      existing.lifetimeRevenue = existing.lifetimeRevenue.plus(analytics.revenueBySession.get(session.id) ?? ZERO);
       performanceByVendor.set(session.vendorId, existing);
     }
 
-    return Array.from(performanceByVendor.values()).sort(
-      (left, right) => right.lifetimeRevenue - left.lifetimeRevenue,
-    );
+    return Array.from(performanceByVendor.values())
+      .sort((left, right) => right.lifetimeRevenue.comparedTo(left.lifetimeRevenue))
+      .map((vendor) => mapMoney(vendor, 'lifetimeRevenue', 'currentOutstandingBalance'));
   }
 
   async getOperationalReport() {
@@ -213,14 +221,13 @@ export class AnalyticsService {
       date: startOfDay,
       todayIssuedQuantity: issuedToday._sum.quantity ?? 0,
       todayReturnedQuantity: returnedToday._sum.quantity ?? 0,
-      todayCollections: Math.abs(collectionsToday._sum.amount ?? 0),
+      todayCollections: moneyToNumber((collectionsToday._sum.amount ?? ZERO).abs()),
       vendorOutstandingSummary: {
         vendorCount: outstandingVendors.length,
-        totalOutstanding: outstandingVendors.reduce(
-          (sum, vendor) => sum + vendor.balance,
-          0,
+        totalOutstanding: moneyToNumber(
+          outstandingVendors.reduce((sum, vendor) => sum.plus(vendor.balance), ZERO),
         ),
-        vendors: outstandingVendors,
+        vendors: outstandingVendors.map((vendor) => mapMoney(vendor, 'balance')),
       },
       topMovingInventoryItems: topIssuedGroups.map((item) => {
         const plant = plantMap.get(item.plantId);
@@ -228,7 +235,7 @@ export class AnalyticsService {
           plantId: item.plantId,
           name: plant?.name ?? 'Unknown',
           issuedQuantity: item._sum?.quantity ?? 0,
-          vendorPrice: plant?.vendorPrice ?? 0,
+          vendorPrice: plant ? moneyToNumber(plant.vendorPrice) : 0,
         };
       }),
     };
@@ -410,7 +417,7 @@ export class AnalyticsService {
       ...largeBalanceVendors.map((vendor) => ({
         type: 'LARGE_BALANCE',
         severity: 'MEDIUM',
-        message: `${vendor.name} outstanding is ${vendor.balance}`,
+        message: `${vendor.name} outstanding is ${moneyToNumber(vendor.balance)}`,
         refId: vendor.id,
       })),
       ...repeatedAdjustments
@@ -434,14 +441,14 @@ export class AnalyticsService {
       generatedAt: now,
       dailySnapshot: {
         activeSessions,
-        todayCollections: Math.abs(todayCollections._sum.amount ?? 0),
+        todayCollections: moneyToNumber((todayCollections._sum.amount ?? ZERO).abs()),
         lowStockCount: lowStockItems.length,
         largeBalanceCount: largeBalanceVendors.length,
         reconciliationRiskCount: reconciliationRisk[0] + reconciliationRisk[1],
       },
       alerts: alerts.slice(0, 20),
       inventory: {
-        lowStockItems,
+        lowStockItems: lowStockItems.map((item) => mapMoney(item, 'vendorPrice')),
         unverifiedPlantCount,
         topMovingItems,
         movementSpikeItems,
@@ -449,7 +456,7 @@ export class AnalyticsService {
         stagnantItems,
       },
       vendors: {
-        largeBalanceVendors,
+        largeBalanceVendors: largeBalanceVendors.map((vendor) => mapMoney(vendor, 'balance')),
       },
     };
   }
@@ -487,21 +494,19 @@ export class AnalyticsService {
     if (normalizedSessions.length === 0) {
       return {
         sessions: normalizedSessions,
-        plants: new Map<string, { name: string; vendorPrice: number }>(),
+        plants: new Map<string, { name: string }>(),
         soldByPlant: new Map<string, number>(),
-        revenueByPlant: new Map<string, number>(),
-        revenueBySession: new Map<string, number>(),
+        revenueByPlant: new Map<string, Prisma.Decimal>(),
+        revenueBySession: new Map<string, Prisma.Decimal>(),
       };
     }
 
     const sessionIds = normalizedSessions.map((session) => session.id);
 
-    const [issuedGroups, returnedGroups] = await this.prisma.$transaction([
-      this.prisma.issueItem.groupBy({
-        by: ['sessionId', 'plantId'],
+    const [issueRows, returnedGroups, charges] = await this.prisma.$transaction([
+      this.prisma.issueItem.findMany({
         where: { sessionId: { in: sessionIds } },
-        orderBy: [{ sessionId: 'asc' }, { plantId: 'asc' }],
-        _sum: { quantity: true },
+        select: { sessionId: true, plantId: true, quantity: true, unitPrice: true, lotSeq: true },
       }),
       this.prisma.returnItem.groupBy({
         by: ['sessionId', 'plantId'],
@@ -509,55 +514,51 @@ export class AnalyticsService {
         orderBy: [{ sessionId: 'asc' }, { plantId: 'asc' }],
         _sum: { quantity: true },
       }),
+      this.prisma.ledgerEntry.findMany({
+        where: { type: LedgerEntryType.SESSION_DUE, sessionId: { in: sessionIds } },
+        select: { sessionId: true, amount: true },
+      }),
     ]);
 
-    const plantIds = [...new Set(issuedGroups.map((item) => item.plantId))];
+    const plantIds = [...new Set(issueRows.map((item) => item.plantId))];
     const plants = await this.prisma.plant.findMany({
       where: { id: { in: plantIds } },
-      select: {
-        id: true,
-        name: true,
-        vendorPrice: true,
-      },
+      select: { id: true, name: true },
     });
+    const plantMap = new Map(plants.map((plant) => [plant.id, { name: plant.name }]));
 
-    const plantMap = new Map(
-      plants.map((plant) => [
-        plant.id,
-        {
-          name: plant.name,
-          vendorPrice: plant.vendorPrice,
-        },
-      ]),
-    );
+    // Billed revenue per session is the closing charge in the ledger. A session without one contributes nothing.
+    const revenueBySession = new Map<string, Prisma.Decimal>();
+    for (const charge of charges) {
+      if (charge.sessionId) {
+        revenueBySession.set(charge.sessionId, (revenueBySession.get(charge.sessionId) ?? ZERO).plus(charge.amount));
+      }
+    }
 
-    const returnedBySessionPlant = new Map<string, number>();
-    for (const item of returnedGroups) {
-      returnedBySessionPlant.set(
-        this.buildSessionPlantKey(item.sessionId, item.plantId),
-        item._sum?.quantity ?? 0,
-      );
+    // Per-plant sold units and revenue use captured issue prices (FIFO); legacy unpriced lots add quantity only.
+    const issuesBySession = new Map<string, typeof issueRows>();
+    for (const row of issueRows) {
+      issuesBySession.set(row.sessionId, [...(issuesBySession.get(row.sessionId) ?? []), row]);
+    }
+    const returnsBySession = new Map<string, Array<{ plantId: string; quantity: number }>>();
+    for (const group of returnedGroups) {
+      returnsBySession.set(group.sessionId, [
+        ...(returnsBySession.get(group.sessionId) ?? []),
+        { plantId: group.plantId, quantity: group._sum?.quantity ?? 0 },
+      ]);
     }
 
     const soldByPlant = new Map<string, number>();
-    const revenueByPlant = new Map<string, number>();
-    const revenueBySession = new Map<string, number>();
-
-    for (const item of issuedGroups) {
-      const plant = plantMap.get(item.plantId);
-      if (!plant) {
-        continue;
+    const revenueByPlant = new Map<string, Prisma.Decimal>();
+    for (const sessionId of sessionIds) {
+      const lines = summarizeByPlant(issuesBySession.get(sessionId) ?? [], returnsBySession.get(sessionId) ?? []);
+      for (const [plantId, line] of lines) {
+        if (!plantMap.has(plantId)) {
+          continue;
+        }
+        soldByPlant.set(plantId, (soldByPlant.get(plantId) ?? 0) + Math.max(line.sold, 0));
+        revenueByPlant.set(plantId, (revenueByPlant.get(plantId) ?? ZERO).plus(line.total ?? ZERO));
       }
-
-      const issuedQuantity = item._sum?.quantity ?? 0;
-      const returnedQuantity =
-        returnedBySessionPlant.get(this.buildSessionPlantKey(item.sessionId, item.plantId)) ?? 0;
-      const soldQuantity = Math.max(issuedQuantity - returnedQuantity, 0);
-      const revenue = soldQuantity * plant.vendorPrice;
-
-      soldByPlant.set(item.plantId, (soldByPlant.get(item.plantId) ?? 0) + soldQuantity);
-      revenueByPlant.set(item.plantId, (revenueByPlant.get(item.plantId) ?? 0) + revenue);
-      revenueBySession.set(item.sessionId, (revenueBySession.get(item.sessionId) ?? 0) + revenue);
     }
 
     return {
@@ -567,50 +568,6 @@ export class AnalyticsService {
       revenueByPlant,
       revenueBySession,
     };
-  }
-
-  private async buildClosedSessionSummary(sessionId: string) {
-    const [issueItems, returnItems] = await this.prisma.$transaction([
-      this.prisma.issueItem.findMany({
-        where: { sessionId },
-        include: { plant: true },
-      }),
-      this.prisma.returnItem.findMany({
-        where: { sessionId },
-        include: { plant: true },
-      }),
-    ]);
-
-    const issuedByPlant = issueItems.reduce<Record<string, { quantity: number; vendorPrice: number }>>(
-      (acc, item) => {
-        const current = acc[item.plantId] ?? {
-          quantity: 0,
-          vendorPrice: item.plant.vendorPrice,
-        };
-        current.quantity += item.quantity;
-        acc[item.plantId] = current;
-        return acc;
-      },
-      {},
-    );
-
-    const returnedByPlant = returnItems.reduce<Record<string, number>>((acc, item) => {
-      acc[item.plantId] = (acc[item.plantId] ?? 0) + item.quantity;
-      return acc;
-    }, {});
-
-    const totalBill = Object.entries(issuedByPlant).reduce((sum, entry) => {
-      const plantId = entry[0];
-      const issued = entry[1];
-      const sold = Math.max(issued.quantity - (returnedByPlant[plantId] ?? 0), 0);
-      return sum + sold * issued.vendorPrice;
-    }, 0);
-
-    return { totalBill };
-  }
-
-  private buildSessionPlantKey(sessionId: string, plantId: string) {
-    return `${sessionId}:${plantId}`;
   }
 
   private readGroupCount(count: true | { _all?: number } | undefined) {

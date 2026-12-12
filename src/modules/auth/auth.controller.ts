@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Post } from "@nestjs/common";
 import { Throttle } from "@nestjs/throttler";
+import { LoginAccountThrottle } from "../../common/guards/client-ip-throttler.guard";
 import { Role } from "@prisma/client";
 import { AuthenticatedUser } from "../../common/auth/authenticated-user";
 import { CurrentUser } from "../../common/decorators/current-user.decorator";
@@ -14,7 +15,9 @@ export class AuthController {
 
   @Post("login")
   @Public()
-  @Throttle({ default: { limit: 50, ttl: 60_000 } })
+  // Per client address: 20 a minute across all accounts. Per client and account: 5 (module setup).
+  @LoginAccountThrottle()
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   async login(@Body() loginDto: LoginDto) {
     return this.authService.login(loginDto);
   }

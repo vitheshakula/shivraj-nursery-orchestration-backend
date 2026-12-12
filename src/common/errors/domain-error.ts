@@ -13,6 +13,9 @@ export enum DomainErrorCode {
   PlantNotFound = "PLANT_NOT_FOUND",
   RequestIdReused = "REQUEST_ID_REUSED",
   RequestIdRequired = "REQUEST_ID_REQUIRED",
+  MoneyRangeExceeded = "MONEY_RANGE_EXCEEDED",
+  QuantityRangeExceeded = "QUANTITY_RANGE_EXCEEDED",
+  IssuePriceUnknown = "ISSUE_PRICE_UNKNOWN",
 }
 
 export class DomainError extends HttpException {

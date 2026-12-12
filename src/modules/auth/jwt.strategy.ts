@@ -4,6 +4,7 @@ import { PassportStrategy } from "@nestjs/passport";
 import { Role, UserStatus } from "@prisma/client";
 import { ExtractJwt, Strategy } from "passport-jwt";
 import { PrismaService } from "../../config/prisma.service";
+import { JWT_ALGORITHM, readJwtSecret } from "../../common/security/security-config";
 
 type JwtPayload = {
   sub: string;
@@ -18,16 +19,15 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     private readonly configService: ConfigService,
     private readonly prisma: PrismaService,
   ) {
-    const secret = configService.get<string>("JWT_SECRET");
-
-    if (!secret) {
-      throw new Error("JWT_SECRET is not configured");
-    }
+    const secret = readJwtSecret({
+      JWT_SECRET: configService.get<string>("JWT_SECRET"),
+    });
 
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
       secretOrKey: secret,
+      algorithms: [JWT_ALGORITHM],
     });
   }
 

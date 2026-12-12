@@ -1,8 +1,9 @@
 import { Transform, Type } from "class-transformer";
+import { Prisma } from "@prisma/client";
+import { MoneyField } from "../../../common/money/money.decorator";
 import {
   IsInt,
   IsNotEmpty,
-  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
@@ -22,16 +23,12 @@ export class CreatePlantDto {
   @IsUUID()
   categoryId!: string;
 
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  vendorPrice!: number;
+  @MoneyField({ min: "0", max: "99999.99" })
+  vendorPrice!: Prisma.Decimal;
 
   @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  retailPrice?: number;
+  @MoneyField({ min: "0", max: "99999.99" })
+  retailPrice?: Prisma.Decimal;
 
   @IsOptional()
   @Type(() => Number)

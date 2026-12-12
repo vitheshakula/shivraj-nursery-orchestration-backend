@@ -39,7 +39,7 @@ model Vendor {
   id        String   @id @default(uuid())
   name      String
   phone     String
-  balance   Float    @default(0)
+  balance   Decimal  @default(0) @db.Decimal(12, 2)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   createdBy String?
@@ -72,8 +72,8 @@ model Plant {
   id           String   @id @default(uuid())
   name         String
   categoryId   String
-  vendorPrice  Float
-  retailPrice  Float?
+  vendorPrice  Decimal  @db.Decimal(12, 2)
+  retailPrice  Decimal? @db.Decimal(12, 2)
   currentStock Int      @default(0)
   stockStatus  StockStatus @default(UNVERIFIED)
   createdAt    DateTime @default(now())
@@ -124,6 +124,12 @@ model IssueItem {
   sessionId String
   plantId   String
   quantity  Int
+  // Vendor price captured from the locked plant row when the plant was issued. Immutable once set
+  // (database trigger). NULL only on rows that predate snapshots: the real price was never recorded.
+  unitPrice Decimal? @db.Decimal(12, 2)
+  // Database-assigned issue order, monotonic in session-lock order. FIFO return allocation sorts by it.
+  // For rows that predate it the value was assigned by the migration and is NOT recorded dispatch order.
+  lotSeq    Int      @default(autoincrement())
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   notes     String?
@@ -134,6 +140,7 @@ model IssueItem {
   creator User?   @relation("IssueItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
 
   @@index([createdBy])
+  @@index([sessionId, plantId, lotSeq])
 }
 
 model ReturnItem {
@@ -158,7 +165,7 @@ model Payment {
   id        String      @id @default(uuid())
   vendorId  String
   sessionId String?
-  amount    Float
+  amount    Decimal     @db.Decimal(12, 2)
   mode      PaymentMode
   createdAt DateTime    @default(now())
   updatedAt DateTime    @updatedAt
@@ -177,7 +184,7 @@ model LedgerEntry {
   vendorId  String
   sessionId String?
   type      LedgerEntryType
-  amount    Float
+  amount    Decimal         @db.Decimal(12, 2)
   notes     String?
   createdBy String?
   createdAt DateTime        @default(now())

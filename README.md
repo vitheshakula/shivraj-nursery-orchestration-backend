@@ -39,40 +39,65 @@ the only application layer that communicates with Neon PostgreSQL.
 
 `POST /api/auth/login` has these protections:
 
-- **Per-client limit:** 5 requests per 60 seconds per client key, plus the
-  global 120 per 60 seconds. Every request counts, including successful ones.
-  The count is taken in the throttler guard before any database or bcrypt work,
-  so concurrent requests cannot exceed it. A blocked client gets HTTP 429 with
-  `Retry-After`.
+- **Two limits per client address** (every request counts, including successful ones; counted
+  before any database or bcrypt work, so concurrent requests cannot exceed them; a blocked caller
+  gets HTTP 429 with `Retry-After`):
+  - 5 attempts per 60 seconds for one client address and one email address (hashed, lowercased,
+    length-capped). A mistyped password is not repeated rapidly, and staff sharing one connection
+    do not lock each other out.
+  - 20 attempts per 60 seconds for one client address across all accounts.
+  - The global 120 per 60 seconds also applies.
 - **No account enumeration:**
-  - Unknown, inactive and wrong-password logins return the same 401 body.
-  - Each one performs exactly one bcrypt comparison. A dummy hash, created once
-    at startup, stands in when no account matches.
-  - If the dummy hash cannot be created, startup fails.
-- **Email matching:** ASCII letters are matched case-insensitively, against the
-  lowercase emails stored by `prisma/seed.ts`. Other characters must match
-  exactly.
+  - Unknown, inactive and wrong-password logins return the same 401 body, and throttled requests
+    return the same 429 body for existing and unknown accounts.
+  - Each login performs exactly one bcrypt comparison. A dummy hash, created once at startup, stands
+    in when no account matches. If it cannot be created, startup fails.
+- **Email matching:** ASCII letters are matched case-insensitively, against the lowercase emails
+  stored by `prisma/seed.ts`. Other characters must match exactly.
+- **Input bounds:** email at most 254 characters, password at most 128; JSON bodies over the
+  Express default (100 kB) get 413.
 
-Known limits:
+### Client identity and proxies
 
-- **The client key is not trustworthy yet.** It comes from `cf-connecting-ip`,
-  falling back to the socket address.
-  - A client reaching the Render origin directly can forge that header and get
-    a fresh limit for each value.
-  - Clients without the header share one bucket.
-  - Until the trust boundary is fixed (Phase 2), the per-client limit only slows
-    clients that cannot forge it.
-- **What still holds against such clients:**
-  - bcrypt cost 10: each guess costs the server real CPU, which caps total
-    guessing throughput.
-  - Generic errors and equal timing: no account discovery.
-  - A strong administrator password.
-- **There is deliberately no account-wide lockout.** The attacker cannot be
-  told apart from the administrator, so any per-account block would let anyone
-  lock the only administrator out. Account-aware limits are deferred until
-  client identity is trustworthy (Phase 2).
-- **Throttler state is held in memory.** It resets on restart or redeploy and
-  is not shared between instances.
+The rate limiter identifies a client by `CLIENT_IP_SOURCE`:
+
+- `socket` (default): the connection's peer address. Forwarding headers are ignored, so nothing a
+  client sends changes its bucket. `TRUST_PROXY_HOPS=n` (0-5, default 0) makes Express trust the
+  last `n` `X-Forwarded-For` entries, for a known number of proxies.
+- `cf-connecting-ip`: Cloudflare's header, used only when it is a valid IP address. **Only correct if
+  the origin cannot be reached except through Cloudflare.** `worker/index.ts` sets it for the
+  Worker -> Container deployment, where the container has no public address.
+
+**Deployment blocker (owner decision).** The production API is believed to run on Render behind
+Cloudflare, not through the Worker container. This has not been verified from this repository. On Render:
+
+- With neither setting, every client shares one bucket (the load balancer's address), so normal use
+  can reach 429. Set `TRUST_PROXY_HOPS` to the measured number of proxies, or
+- restrict the origin to Cloudflare (Authenticated Origin Pulls, an IP allowlist, or an origin secret)
+  and then set `CLIENT_IP_SOURCE=cf-connecting-ip`.
+
+Do not set `cf-connecting-ip` while the `onrender.com` address is reachable directly: a caller could
+forge the header and obtain a fresh bucket per value.
+
+### Limits
+
+- **Throttler state is held in memory.** It resets on restart or redeploy and is not shared between
+  instances, so with N instances the effective limit is up to N times higher. No distributed
+  protection is claimed.
+- **No account-wide lockout, deliberately.** An attacker cannot be told apart from the legitimate
+  user, so a per-account block would let anyone lock the administrator out. The per-account limit
+  above is keyed on the client address as well.
+- bcrypt cost 10, equal timing and generic errors still cap guessing throughput; use a strong
+  administrator password.
+
+### JWT and passwords
+
+- Tokens are HS256 only (signing and verification). `JWT_SECRET` must be at least 32 characters
+  with some variety (`openssl rand -hex 32`); startup fails otherwise, without printing the value.
+- The user's role and active status are read from the database on every request, so a role change or
+  deactivation takes effect immediately, including for replays of idempotent requests.
+- Newly set passwords (currently only the development seed) must be 12-72 bytes with at least 6
+  distinct characters. Existing accounts are not affected. A failed seed exits non-zero.
 
 This history was extracted from the `backend/` subtree of
 `https://github.com/vitheshakula/nursery-system.git`. The source repository is

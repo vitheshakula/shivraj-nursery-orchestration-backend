@@ -1,6 +1,13 @@
 import { Type } from "class-transformer";
 import { IsRequestId } from "../../../common/idempotency/request-id.decorator";
-import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString } from "class-validator";
+import {
+  IsIn,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+} from "class-validator";
 
 export class AdjustStockDto {
   @Type(() => Number)
@@ -9,6 +16,7 @@ export class AdjustStockDto {
 
   @IsString()
   @IsNotEmpty()
+  @MaxLength(500)
   reason!: string;
 
   /** Defaults to ADJUSTMENT. DAMAGE is only for actual plant damage and must reduce stock. */

@@ -25,7 +25,8 @@ const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "auth-http-"));
 Object.assign(process.env, {
   NODE_ENV: "test",
   DATABASE_URL: "postgresql://unused:unused@127.0.0.1:9/never_connected",
-  JWT_SECRET: "integration-test-only-secret",
+  JWT_SECRET: "integration-test-only-secret-0123456789abcdef",
+  CLIENT_IP_SOURCE: "cf-connecting-ip", // this file identifies clients through the Cloudflare header
   JWT_EXPIRES_IN: "1h",
   CORS_ORIGINS: "http://localhost:3000",
   MEDIA_STORAGE_PROVIDER: "r2",
@@ -208,25 +209,21 @@ test("malformed input is rejected with 400 before any lookup and is never echoed
   assert.ok(!/node_modules|\bat .+:\d+:\d+/.test(invalidJson.text), "no stack trace");
   assert.equal(db.lookups, before);
 });
-// ---- per-IP limit -------------------------------------------------------------
+// ---- per-IP limit -------------------------------------------------------------------------
+// Per client: 20 attempts a minute across all accounts (and 5 per account; see auth-security.http.test.js).
 
-const LOGIN_RATE_LIMIT = 50;
+const LOGIN_RATE_LIMIT = 20;
+const wrongFor = (i) => ({ email: `user${i}@example.test`, password: "wrong" });
 
-test("the 51st attempt in 60s from one client gets 429 + Retry-After without touching the database", async () => {
+test("the 21st attempt in 60s from one client gets 429 + Retry-After without touching the database", async () => {
   const client = newClient();
 
   for (let i = 0; i < LOGIN_RATE_LIMIT; i += 1) {
-    assert.equal(
-      (await login({ email: "admin@example.test", password: "wrong" }, client)).status,
-      401,
-    );
+    assert.equal((await login(wrongFor(i), client)).status, 401);
   }
 
   const before = db.lookups;
-  const res = await login(
-    { email: "admin@example.test", password: PASSWORD },
-    client,
-  );
+  const res = await login({ email: "admin@example.test", password: PASSWORD }, client);
 
   assert.equal(res.status, 429);
 
@@ -243,22 +240,13 @@ test("the 51st attempt in 60s from one client gets 429 + Retry-After without tou
 test("a successful login does not reset or bypass the per-IP limit", async () => {
   const client = newClient();
 
-  assert.equal(
-    (await login({ email: "admin@example.test", password: PASSWORD }, client)).status,
-    LOGIN_OK,
-  );
+  assert.equal((await login({ email: "admin@example.test", password: PASSWORD }, client)).status, LOGIN_OK);
 
   for (let i = 0; i < LOGIN_RATE_LIMIT - 1; i += 1) {
-    assert.equal(
-      (await login({ email: "admin@example.test", password: "wrong" }, client)).status,
-      401,
-    );
+    assert.equal((await login(wrongFor(i), client)).status, 401);
   }
 
-  assert.equal(
-    (await login({ email: "admin@example.test", password: PASSWORD }, client)).status,
-    429,
-  );
+  assert.equal((await login({ email: "admin@example.test", password: PASSWORD }, client)).status, 429);
 });
 
 test("concurrent requests cannot exceed the per-IP capacity", async () => {
@@ -266,70 +254,27 @@ test("concurrent requests cannot exceed the per-IP capacity", async () => {
   const before = db.lookups;
 
   const results = await Promise.all(
-    Array.from(
-      { length: LOGIN_RATE_LIMIT + 7 },
-      () => login({ email: "admin@example.test", password: "wrong" }, client),
-    ),
+    Array.from({ length: LOGIN_RATE_LIMIT + 7 }, (_, i) => login(wrongFor(i), client)),
   );
 
   const statuses = results.map((r) => r.status);
 
-  assert.equal(
-    statuses.filter((status) => status === 401).length,
-    LOGIN_RATE_LIMIT,
-    "exactly 50 requests must be admitted",
-  );
-
-  assert.equal(
-    statuses.filter((status) => status === 429).length,
-    7,
-    "all excess requests must be throttled",
-  );
-
-  assert.equal(
-    db.lookups - before,
-    LOGIN_RATE_LIMIT,
-    "only admitted requests reach the database",
-  );
+  assert.equal(statuses.filter((status) => status === 401).length, LOGIN_RATE_LIMIT, "exactly 20 requests must be admitted");
+  assert.equal(statuses.filter((status) => status === 429).length, 7, "all excess requests must be throttled");
+  assert.equal(db.lookups - before, LOGIN_RATE_LIMIT, "only admitted requests reach the database");
 });
 
 test("a blocked client does not affect a different client", async () => {
   const blocked = newClient();
 
   for (let i = 0; i < LOGIN_RATE_LIMIT; i += 1) {
-    assert.equal(
-      (await login({ email: "admin@example.test", password: "wrong" }, blocked)).status,
-      401,
-    );
+    assert.equal((await login(wrongFor(i), blocked)).status, 401);
   }
 
-  assert.equal(
-    (await login({ email: "admin@example.test", password: "wrong" }, blocked)).status,
-    429,
-  );
-
-  assert.equal(
-    (await login({ email: "admin@example.test", password: PASSWORD })).status,
-    LOGIN_OK,
-  );
+  assert.equal((await login(wrongFor(99), blocked)).status, 429);
+  assert.equal((await login({ email: "admin@example.test", password: PASSWORD })).status, LOGIN_OK);
 });
 
-test("KNOWN LIMITATION (Phase 2): rotating a forged cf-connecting-ip gets a fresh bucket each time", async () => {
-  // Characterises today's trust boundary: the per-IP key is only as good as
-  // the header. Direct origin requests can rotate it; see README "Login protection".
-  const results = [];
-
-  for (let i = 0; i < 8; i += 1) {
-    results.push(
-      (await login(
-        { email: "admin@example.test", password: "wrong" },
-        `203.0.113.${i + 1}`,
-      )).status,
-    );
-  }
-
-  assert.ok(results.every((status) => status === 401));
-});
 // ---- backend errors -----------------------------------------------------------
 
 test("a backend failure returns a generic 500 without internal details", async () => {

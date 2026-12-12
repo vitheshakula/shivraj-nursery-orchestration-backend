@@ -6,6 +6,12 @@ coverage
 .env
 .env.*
 !.env.example
+.dev.vars
+.dev.vars.*
+.production.secrets
+.wrangler
+*.pem
+*.key
 *.log
 npm-debug.log*
 Dockerfile*

@@ -3,6 +3,7 @@ import { ConfigModule, ConfigService } from "@nestjs/config";
 import { JwtModule } from "@nestjs/jwt";
 import { PassportModule } from "@nestjs/passport";
 import { PrismaModule } from "../../config/prisma.module";
+import { JWT_ALGORITHM, readJwtSecret } from "../../common/security/security-config";
 import { AuthController } from "./auth.controller";
 import { AuthService } from "./auth.service";
 import { JwtStrategy } from "./jwt.strategy";
@@ -18,10 +19,12 @@ import { createDummyPasswordHash, DUMMY_PASSWORD_HASH } from "./password-hashing
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => ({
-        secret: configService.get<string>("JWT_SECRET"),
+        secret: readJwtSecret({ JWT_SECRET: configService.get<string>("JWT_SECRET") }),
         signOptions: {
+          algorithm: JWT_ALGORITHM,
           expiresIn: configService.get<string>("JWT_EXPIRES_IN") ?? "1d",
         },
+        verifyOptions: { algorithms: [JWT_ALGORITHM] },
       }),
     }),
   ],

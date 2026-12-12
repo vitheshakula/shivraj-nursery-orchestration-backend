@@ -17,10 +17,11 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const context = host.switchToHttp();
     const response = context.getResponse<Response>();
 
+    const clientError = this.asClientError(exception);
     const status =
       exception instanceof HttpException
         ? exception.getStatus()
-        : HttpStatus.INTERNAL_SERVER_ERROR;
+        : (clientError?.status ?? HttpStatus.INTERNAL_SERVER_ERROR);
 
     const { code, message } = this.getErrorDetails(exception);
 
@@ -77,9 +78,31 @@ export class HttpExceptionFilter implements ExceptionFilter {
       };
     }
 
+    const clientError = this.asClientError(exception);
+    if (clientError) {
+      return { code: "REQUEST_FAILED", message: clientError.message };
+    }
+
     return {
       code: "INTERNAL_SERVER_ERROR",
       message: "Internal server error",
+    };
+  }
+
+  // Errors raised by the HTTP layer itself (for example an oversized body) are client mistakes, not 500s.
+  // Only the status and a fixed message are used; the original text is never echoed.
+  private asClientError(exception: unknown) {
+    if (exception instanceof HttpException || typeof exception !== "object" || exception === null) {
+      return null;
+    }
+    const candidate = exception as { status?: unknown; statusCode?: unknown; expose?: unknown };
+    const status = Number(candidate.status ?? candidate.statusCode);
+    if (candidate.expose !== true || !Number.isInteger(status) || status < 400 || status > 499) {
+      return null;
+    }
+    return {
+      status,
+      message: status === 413 ? "Request body is too large" : "Invalid request",
     };
   }
 
