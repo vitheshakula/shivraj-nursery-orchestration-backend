@@ -170,8 +170,18 @@ export class PlantsService {
     return this.prisma.$transaction(async (tx) =>
       runIdempotent(
         tx,
-        IdempotentOperationType.INVENTORY_ADJUSTMENT,
-        dto.requestId,
+        {
+          operation: IdempotentOperationType.INVENTORY_ADJUSTMENT,
+          requestId: dto.requestId,
+          actorId,
+          intent: {
+            plantId: id,
+            quantity: dto.quantity,
+            reason: dto.reason,
+            movementType: dto.movementType ?? InventoryMovementType.ADJUSTMENT,
+            expectedStock: dto.expectedStock,
+          },
+        },
         async () => {
           if (dto.quantity === 0) {
             throw new DomainError(
@@ -243,8 +253,17 @@ export class PlantsService {
     return this.prisma.$transaction(async (tx) =>
       runIdempotent(
         tx,
-        IdempotentOperationType.INVENTORY_ADJUSTMENT,
-        dto.requestId,
+        {
+          operation: IdempotentOperationType.PHYSICAL_COUNT,
+          requestId: dto.requestId,
+          actorId,
+          intent: {
+            plantId: id,
+            countedQuantity: dto.countedQuantity,
+            expectedStock: dto.expectedStock,
+            reason: dto.reason ?? null,
+          },
+        },
         async () => {
           const [plant] = await tx.$queryRaw<Array<{ currentStock: number }>>`
             SELECT "currentStock" FROM "Plant" WHERE "id" = ${id} FOR NO KEY UPDATE`;

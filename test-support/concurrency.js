@@ -66,6 +66,18 @@ async function rowLockWaiters(prisma) {
   return row.waiting;
 }
 
+/** Number of backends currently waiting for an advisory lock (e.g. the request-id lock). */
+async function advisoryLockWaiters(prisma) {
+  const [row] = await prisma.$queryRaw`
+    SELECT count(*)::int AS waiting
+    FROM pg_stat_activity
+    WHERE datname = current_database()
+      AND pid <> pg_backend_pid()
+      AND wait_event_type = 'Lock'
+      AND wait_event = 'advisory'`;
+  return row.waiting;
+}
+
 /** Client whose `model.operation` calls first await `before(args)`; everything else is untouched. */
 function withHook(client, model, operation, before) {
   return client.$extends({
@@ -80,4 +92,4 @@ function withHook(client, model, operation, before) {
   });
 }
 
-module.exports = { ConcurrencyTimeoutError, waitUntil, createHold, rowLockWaiters, withHook };
+module.exports = { ConcurrencyTimeoutError, waitUntil, createHold, rowLockWaiters, advisoryLockWaiters, withHook };

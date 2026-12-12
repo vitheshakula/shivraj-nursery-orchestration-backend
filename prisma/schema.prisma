@@ -377,6 +377,10 @@ model IdempotencyRecord {
   requestId String                  @unique
   operation IdempotentOperationType
   response  Json?
+  // Who made the request and a SHA-256 of its canonical intent. NULL on records written before
+  // binding existed (legacy): such records never replay and never execute again.
+  actorId     String?
+  payloadHash String?
   createdAt DateTime                @default(now())
   updatedAt DateTime                @updatedAt
 
@@ -452,6 +456,8 @@ enum IdempotentOperationType {
   SESSION_CLOSE
   PAYMENT_CREATE
   INVENTORY_ADJUSTMENT
+  SESSION_START
+  PHYSICAL_COUNT
 }
 
 enum ProductType {

@@ -11,6 +11,8 @@ export enum DomainErrorCode {
   InvalidReturnQuantity = "INVALID_RETURN_QUANTITY",
   NotFound = "NOT_FOUND",
   PlantNotFound = "PLANT_NOT_FOUND",
+  RequestIdReused = "REQUEST_ID_REUSED",
+  RequestIdRequired = "REQUEST_ID_REQUIRED",
 }
 
 export class DomainError extends HttpException {

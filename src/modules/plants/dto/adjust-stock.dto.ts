@@ -1,4 +1,5 @@
 import { Type } from "class-transformer";
+import { IsRequestId } from "../../../common/idempotency/request-id.decorator";
 import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString } from "class-validator";
 
 export class AdjustStockDto {
@@ -16,7 +17,7 @@ export class AdjustStockDto {
   movementType?: "ADJUSTMENT" | "DAMAGE";
 
   @IsOptional()
-  @IsString()
+  @IsRequestId()
   requestId?: string;
 
   @IsOptional()

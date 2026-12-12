@@ -11,6 +11,7 @@ import {
   ValidateNested,
 } from "class-validator";
 import { PlantCondition } from "@prisma/client";
+import { IsRequestId } from "../../../common/idempotency/request-id.decorator";
 
 export class CreateReturnItemDto {
   @IsString()
@@ -28,7 +29,7 @@ export class CreateReturnItemDto {
 
 export class ReturnItemsDto {
   @IsOptional()
-  @IsString()
+  @IsRequestId()
   requestId?: string;
 
   @IsArray()

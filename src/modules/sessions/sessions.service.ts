@@ -74,48 +74,75 @@ export class SessionsService {
   }
 
   async startSession(data: StartSessionDto, actorId: string) {
-    const vendor = await this.prisma.vendor.findUnique({
-      where: { id: data.vendorId },
-    });
+    let created = false;
 
-    if (!vendor) {
-      throw new NotFoundException("Vendor not found");
-    }
-
-    const activeSession = await this.prisma.session.findFirst({
-      where: { vendorId: data.vendorId, status: SessionStatus.ACTIVE },
-    });
-
-    if (activeSession) {
-      return activeSession;
-    }
-
-    try {
-      const session = await this.prisma.session.create({
-        data: {
-          vendorId: data.vendorId,
-          status: SessionStatus.ACTIVE,
-          createdBy: actorId,
+    // One transaction: the optional request-id record, the vendor's active-session lookup and the
+    // insert commit together. A replay returns the stored original session, whatever its status now.
+    const session = await this.prisma.$transaction(async (tx) =>
+      runIdempotent(
+        tx,
+        {
+          operation: IdempotentOperationType.SESSION_START,
+          requestId: data.requestId,
+          actorId,
+          intent: { vendorId: data.vendorId },
         },
-      });
+        async () => {
+          const vendor = await tx.vendor.findUnique({
+            where: { id: data.vendorId },
+          });
 
+          if (!vendor) {
+            throw new NotFoundException("Vendor not found");
+          }
+
+          const activeSession = await tx.session.findFirst({
+            where: { vendorId: data.vendorId, status: SessionStatus.ACTIVE },
+          });
+
+          if (activeSession) {
+            return activeSession;
+          }
+
+          // PostgreSQL aborts the whole transaction after a unique violation, so the insert runs
+          // under a savepoint. If the one-active-session index rejects it, a concurrent start won:
+          // roll back to the savepoint and return the winner. Any other error propagates.
+          await tx.$executeRaw`SAVEPOINT start_session`;
+          try {
+            const inserted = await tx.session.create({
+              data: {
+                vendorId: data.vendorId,
+                status: SessionStatus.ACTIVE,
+                createdBy: actorId,
+              },
+            });
+            await tx.$executeRaw`RELEASE SAVEPOINT start_session`;
+            created = true;
+            return inserted;
+          } catch (error) {
+            if (!this.isActiveSessionConflict(error)) {
+              throw error;
+            }
+            await tx.$executeRaw`ROLLBACK TO SAVEPOINT start_session`;
+            const winner = await tx.session.findFirst({
+              where: { vendorId: data.vendorId, status: SessionStatus.ACTIVE },
+            });
+            if (winner) {
+              return winner;
+            }
+            throw error;
+          }
+        },
+      ),
+    );
+
+    if (created) {
       this.logger.log(
         `Session started: sessionId=${session.id} vendorId=${session.vendorId}`,
       );
-
-      return session;
-    } catch (error) {
-      // A concurrent start won: the unique index rejected this insert, so return the winner.
-      if (this.isActiveSessionConflict(error)) {
-        const winner = await this.prisma.session.findFirst({
-          where: { vendorId: data.vendorId, status: SessionStatus.ACTIVE },
-        });
-        if (winner) {
-          return winner;
-        }
-      }
-      throw error;
     }
+
+    return session;
   }
 
   private isActiveSessionConflict(error: unknown) {
@@ -135,8 +162,19 @@ export class SessionsService {
     return this.prisma.$transaction(async (tx) =>
       runIdempotent(
         tx,
-        IdempotentOperationType.ISSUE_ITEMS,
-        dto.requestId,
+        {
+          operation: IdempotentOperationType.ISSUE_ITEMS,
+          requestId: dto.requestId,
+          actorId,
+          // expectedStock is ignored on issuance, so it is not part of the identity.
+          intent: {
+            sessionId,
+            items: dto.items.map((item) => ({
+              plantId: item.plantId,
+              quantity: item.quantity,
+            })),
+          },
+        },
         async () => {
           await this.ensureSessionCanMutate(tx, sessionId);
           const requestedQuantityByPlant = this.groupQuantitiesByPlant(
@@ -191,8 +229,19 @@ export class SessionsService {
     return this.prisma.$transaction(async (tx) =>
       runIdempotent(
         tx,
-        IdempotentOperationType.RETURN_ITEMS,
-        dto.requestId,
+        {
+          operation: IdempotentOperationType.RETURN_ITEMS,
+          requestId: dto.requestId,
+          actorId,
+          intent: {
+            sessionId,
+            items: dto.items.map((item) => ({
+              plantId: item.plantId,
+              quantity: item.quantity,
+              condition: item.condition,
+            })),
+          },
+        },
         async () => {
           await this.ensureSessionCanMutate(tx, sessionId);
           const requestedReturnByPlant = this.groupQuantitiesByPlant(dto.items);
@@ -297,8 +346,12 @@ export class SessionsService {
     const result = await this.prisma.$transaction(async (tx) =>
       runIdempotent(
         tx,
-        IdempotentOperationType.SESSION_CLOSE,
-        dto.requestId,
+        {
+          operation: IdempotentOperationType.SESSION_CLOSE,
+          requestId: dto.requestId,
+          actorId,
+          intent: { sessionId },
+        },
         async () => {
           const session = await this.lockSession(tx, sessionId);
 

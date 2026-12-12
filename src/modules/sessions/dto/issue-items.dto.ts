@@ -9,6 +9,7 @@ import {
   IsString,
   ValidateNested,
 } from "class-validator";
+import { IsRequestId } from "../../../common/idempotency/request-id.decorator";
 
 export class CreateIssueItemDto {
   @IsString()
@@ -29,7 +30,7 @@ export class CreateIssueItemDto {
 
 export class IssueItemsDto {
   @IsOptional()
-  @IsString()
+  @IsRequestId()
   requestId?: string;
 
   @IsArray()

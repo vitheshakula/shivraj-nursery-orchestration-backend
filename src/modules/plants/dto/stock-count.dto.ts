@@ -1,5 +1,6 @@
 import { Type } from "class-transformer";
 import { IsInt, IsNotEmpty, IsOptional, IsString, MaxLength, Min } from "class-validator";
+import { IsRequestId } from "../../../common/idempotency/request-id.decorator";
 
 export class StockCountDto {
   /** Absolute quantity physically counted. */
@@ -13,8 +14,7 @@ export class StockCountDto {
   @IsInt()
   expectedStock!: number;
 
-  @IsString()
-  @IsNotEmpty()
+  @IsRequestId()
   requestId!: string;
 
   @IsOptional()

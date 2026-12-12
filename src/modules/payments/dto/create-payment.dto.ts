@@ -8,6 +8,7 @@ import {
   IsPositive,
   IsString,
 } from "class-validator";
+import { IsRequestId } from "../../../common/idempotency/request-id.decorator";
 
 export class CreatePaymentDto {
   @IsString()
@@ -23,6 +24,6 @@ export class CreatePaymentDto {
   mode!: PaymentMode;
 
   @IsOptional()
-  @IsString()
+  @IsRequestId()
   requestId?: string;
 }

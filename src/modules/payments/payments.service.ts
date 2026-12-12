@@ -15,8 +15,16 @@ export class PaymentsService {
     const result = await this.prisma.$transaction(async (tx) =>
       runIdempotent(
         tx,
-        IdempotentOperationType.PAYMENT_CREATE,
-        createPaymentDto.requestId,
+        {
+          operation: IdempotentOperationType.PAYMENT_CREATE,
+          requestId: createPaymentDto.requestId,
+          actorId,
+          intent: {
+            vendorId: createPaymentDto.vendorId,
+            amount: createPaymentDto.amount,
+            mode: createPaymentDto.mode,
+          },
+        },
         async () => {
           const vendor = await tx.vendor.findUnique({
             where: { id: createPaymentDto.vendorId },
