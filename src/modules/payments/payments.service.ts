@@ -1,7 +1,8 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from "@nestjs/common";
-import { IdempotentOperationType, LedgerEntryType } from "@prisma/client";
+import { BadRequestException, HttpStatus, Injectable, Logger, NotFoundException } from "@nestjs/common";
+import { IdempotentOperationType, LedgerEntryType, Prisma } from "@prisma/client";
 import { PrismaService } from "../../config/prisma.service";
-import { MAX_MONEY, MIN_PAYMENT, mapMoney, toMoney } from "../../common/money/money";
+import { MAX_MONEY, MIN_PAYMENT, mapMoney, moneyToNumber, toMoney } from "../../common/money/money";
+import { requireReason } from "../../common/money/audit-text";
 import { DomainError, DomainErrorCode } from "../../common/errors/domain-error";
 import { runIdempotent } from "../../common/idempotency/idempotency.util";
 import { CreatePaymentDto } from "./dto/create-payment.dto";
@@ -105,6 +106,91 @@ export class PaymentsService {
     };
   }
 
+  /**
+   * Full reversal of one recorded payment: the original payment and its ledger entry stay as they are, and a
+   * PAYMENT_REVERSAL entry adds the amount back to the vendor's outstanding balance. The database allows one
+   * reversal per payment. No refund or external transfer is initiated.
+   * Lock order: request advisory lock -> Payment row -> Vendor row.
+   */
+  async reverse(paymentId: string, dto: { reason: unknown; requestId?: string }, actorId: string) {
+    if (typeof dto.requestId !== "string" || dto.requestId.length === 0) {
+      throw new DomainError(DomainErrorCode.RequestIdRequired, "A requestId is required for this operation");
+    }
+    const reason = requireReason(dto.reason);
+
+    const result = await this.prisma.$transaction(async (tx) =>
+      runIdempotent(
+        tx,
+        {
+          operation: IdempotentOperationType.PAYMENT_REVERSAL,
+          requestId: dto.requestId,
+          actorId,
+          intent: { paymentId, reason },
+        },
+        async () => {
+          const [payment] = await tx.$queryRaw<Array<{ id: string; vendorId: string; amount: Prisma.Decimal }>>`
+            SELECT "id", "vendorId", "amount" FROM "Payment" WHERE "id" = ${paymentId} FOR UPDATE`;
+          if (!payment) {
+            throw new NotFoundException("Payment not found");
+          }
+
+          // Read after the row lock: a concurrent reversal that committed first is visible here, and the
+          // unique index on reversesPaymentId is the backstop.
+          const already = await tx.ledgerEntry.findUnique({
+            where: { reversesPaymentId: paymentId },
+            select: { id: true },
+          });
+          if (already) {
+            throw new DomainError(
+              DomainErrorCode.PaymentAlreadyReversed,
+              "This payment has already been reversed",
+              HttpStatus.CONFLICT,
+            );
+          }
+
+          const amount = new Prisma.Decimal(payment.amount);
+          const restored = await tx.vendor.updateMany({
+            where: { id: payment.vendorId, balance: { lte: MAX_MONEY.minus(amount) } },
+            data: { balance: { increment: amount } },
+          });
+          if (restored.count !== 1) {
+            throw new DomainError(
+              DomainErrorCode.MoneyRangeExceeded,
+              `Vendor balance would exceed ${MAX_MONEY.toFixed(2)}`,
+              HttpStatus.UNPROCESSABLE_ENTITY,
+            );
+          }
+
+          const entry = await tx.ledgerEntry.create({
+            data: {
+              vendorId: payment.vendorId,
+              type: LedgerEntryType.PAYMENT_REVERSAL,
+              amount,
+              reversesPaymentId: paymentId,
+              notes: reason,
+              createdBy: actorId,
+            },
+          });
+          const vendor = await tx.vendor.findUniqueOrThrow({ where: { id: payment.vendorId }, select: { balance: true } });
+
+          return {
+            ledgerEntryId: entry.id,
+            paymentId,
+            vendorId: payment.vendorId,
+            amount: moneyToNumber(amount),
+            reason,
+            createdBy: actorId,
+            createdAt: entry.createdAt.toISOString(),
+            vendorBalance: moneyToNumber(vendor.balance),
+          };
+        },
+      ),
+    );
+
+    this.logger.log(`Payment reversed: paymentId=${paymentId} vendorId=${result.vendorId} amount=${result.amount}`);
+    return result;
+  }
+
   async findByVendor(vendorId: string) {
     const vendor = await this.prisma.vendor.findUnique({
       where: { id: vendorId },
@@ -117,6 +203,7 @@ export class PaymentsService {
     const payments = await this.prisma.payment.findMany({
       where: { vendorId },
       orderBy: { createdAt: "desc" },
+      include: { reversal: { select: { id: true, createdAt: true } } },
     });
     return payments.map((payment) => mapMoney(payment, "amount"));
   }

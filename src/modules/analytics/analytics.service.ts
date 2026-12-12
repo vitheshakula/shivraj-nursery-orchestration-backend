@@ -6,6 +6,17 @@ import { summarizeByPlant } from '../../common/money/lots';
 
 const ZERO = new Prisma.Decimal(0);
 
+// A closed session's billed amount is its SESSION_DUE charge plus any signed SESSION_CHARGE_CORRECTION (the
+// original entry itself is never edited). Opening balances are carried-in debt, not revenue.
+const BILLED_TYPES = [LedgerEntryType.SESSION_DUE, LedgerEntryType.SESSION_CHARGE_CORRECTION];
+// Cash collected = payments received net of reversals of recorded payments. A reversal is not a collection,
+// so the figure is floored at zero (e.g. a reversal today of an earlier payment on a day with no receipts).
+const COLLECTION_TYPES = [LedgerEntryType.PAYMENT_RECEIVED, LedgerEntryType.PAYMENT_REVERSAL];
+const netCollections = (sum: Prisma.Decimal | null | undefined) => {
+  const net = (sum ?? ZERO).negated();
+  return net.lt(0) ? ZERO : net;
+};
+
 type ClosedSessionInfo = {
   id: string;
   vendorId: string;
@@ -56,7 +67,7 @@ export class AnalyticsService {
     // Billed revenue is the SESSION_DUE charge written when each session closed, never a repricing.
     const billed = await this.prisma.ledgerEntry.aggregate({
       where: {
-        type: LedgerEntryType.SESSION_DUE,
+        type: { in: BILLED_TYPES },
         sessionId: { in: closedToday.map((session) => session.id) },
       },
       _sum: { amount: true },
@@ -170,7 +181,7 @@ export class AnalyticsService {
       }),
       this.prisma.ledgerEntry.aggregate({
         where: {
-          type: LedgerEntryType.PAYMENT_RECEIVED,
+          type: { in: COLLECTION_TYPES },
           createdAt: {
             gte: startOfDay,
             lt: endOfDay,
@@ -221,7 +232,7 @@ export class AnalyticsService {
       date: startOfDay,
       todayIssuedQuantity: issuedToday._sum.quantity ?? 0,
       todayReturnedQuantity: returnedToday._sum.quantity ?? 0,
-      todayCollections: moneyToNumber((collectionsToday._sum.amount ?? ZERO).abs()),
+      todayCollections: moneyToNumber(netCollections(collectionsToday._sum.amount)),
       vendorOutstandingSummary: {
         vendorCount: outstandingVendors.length,
         totalOutstanding: moneyToNumber(
@@ -320,7 +331,7 @@ export class AnalyticsService {
       }),
       this.prisma.ledgerEntry.aggregate({
         where: {
-          type: LedgerEntryType.PAYMENT_RECEIVED,
+          type: { in: COLLECTION_TYPES },
           createdAt: { gte: today.startOfDay, lt: today.endOfDay },
         },
         _sum: { amount: true },
@@ -441,7 +452,7 @@ export class AnalyticsService {
       generatedAt: now,
       dailySnapshot: {
         activeSessions,
-        todayCollections: moneyToNumber((todayCollections._sum.amount ?? ZERO).abs()),
+        todayCollections: moneyToNumber(netCollections(todayCollections._sum.amount)),
         lowStockCount: lowStockItems.length,
         largeBalanceCount: largeBalanceVendors.length,
         reconciliationRiskCount: reconciliationRisk[0] + reconciliationRisk[1],
@@ -515,7 +526,7 @@ export class AnalyticsService {
         _sum: { quantity: true },
       }),
       this.prisma.ledgerEntry.findMany({
-        where: { type: LedgerEntryType.SESSION_DUE, sessionId: { in: sessionIds } },
+        where: { type: { in: BILLED_TYPES }, sessionId: { in: sessionIds } },
         select: { sessionId: true, amount: true },
       }),
     ]);

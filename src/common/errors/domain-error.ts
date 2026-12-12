@@ -16,6 +16,11 @@ export enum DomainErrorCode {
   MoneyRangeExceeded = "MONEY_RANGE_EXCEEDED",
   QuantityRangeExceeded = "QUANTITY_RANGE_EXCEEDED",
   IssuePriceUnknown = "ISSUE_PRICE_UNKNOWN",
+  VendorInactive = "VENDOR_INACTIVE",
+  VendorHasActiveSession = "VENDOR_HAS_ACTIVE_SESSION",
+  OpeningBalanceNotAllowed = "OPENING_BALANCE_NOT_ALLOWED",
+  PaymentAlreadyReversed = "PAYMENT_ALREADY_REVERSED",
+  CorrectionNotAllowed = "CORRECTION_NOT_ALLOWED",
 }
 
 export class DomainError extends HttpException {

@@ -6,12 +6,17 @@ import {
   Get,
   Param,
   ParseIntPipe,
+  Patch,
   Post,
   Put,
   Query,
 } from "@nestjs/common";
 import { CreateVendorDto } from "./dto/create-vendor.dto";
 import { UpdateVendorDto } from "./dto/update-vendor.dto";
+import { SetVendorStatusDto } from "./dto/set-vendor-status.dto";
+import { OpeningBalanceDto } from "./dto/opening-balance.dto";
+import { CorrectSessionChargeDto } from "./dto/correct-session-charge.dto";
+import { VendorFinanceService } from "./vendor-finance.service";
 import { VendorService } from "./vendor.service";
 import { Role } from "@prisma/client";
 import { Roles } from "../auth/decorators/roles.decorator";
@@ -20,7 +25,10 @@ import { AuthenticatedUser } from "../../common/auth/authenticated-user";
 
 @Controller("vendors")
 export class VendorController {
-  constructor(private readonly vendorService: VendorService) {}
+  constructor(
+    private readonly vendorService: VendorService,
+    private readonly vendorFinanceService: VendorFinanceService,
+  ) {}
 
   @Post()
   @Roles(Role.ADMIN, Role.MANAGER)
@@ -75,6 +83,37 @@ export class VendorController {
     @CurrentUser() actor: AuthenticatedUser,
   ) {
     return this.vendorService.update(id, updateVendorDto, actor.id);
+  }
+
+  @Patch(":id/status")
+  @Roles(Role.ADMIN, Role.MANAGER)
+  async setStatus(
+    @Param("id") id: string,
+    @Body() dto: SetVendorStatusDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.vendorService.setActive(id, dto.isActive, actor.id);
+  }
+
+  // The financial operations below are administrator-only and require a requestId.
+  @Post(":id/opening-balance")
+  @Roles(Role.ADMIN)
+  async openingBalance(
+    @Param("id") id: string,
+    @Body() dto: OpeningBalanceDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.vendorFinanceService.recordOpeningBalance(id, dto, actor.id);
+  }
+
+  @Post(":id/session-charge-corrections")
+  @Roles(Role.ADMIN)
+  async correctSessionCharge(
+    @Param("id") id: string,
+    @Body() dto: CorrectSessionChargeDto,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.vendorFinanceService.correctSessionCharge(id, dto, actor.id);
   }
 
   @Delete(":id")

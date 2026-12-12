@@ -27,6 +27,7 @@ const ACTIVE_SESSION_INDEX = "Session_vendorId_active_key";
 
 // Lock order for session mutations, always in this order so transactions cannot deadlock:
 //   request advisory lock -> Session row (FOR NO KEY UPDATE) -> Plant rows (ascending id) -> Vendor row.
+// Session start takes only the request lock and then the Vendor row (FOR SHARE); it holds no Session or Plant lock.
 // FOR NO KEY UPDATE serialises issue/return/close of one session without blocking the key-share
 // locks that foreign keys (payments, ledger, issue rows) take on the same Session row.
 @Injectable()
@@ -88,12 +89,22 @@ export class SessionsService {
           intent: { vendorId: data.vendorId },
         },
         async () => {
-          const vendor = await tx.vendor.findUnique({
-            where: { id: data.vendorId },
-          });
+          // FOR SHARE conflicts with the FOR NO KEY UPDATE lock vendor deactivation takes, so a start and a
+          // deactivation are serialised: either the vendor is seen inactive here, or deactivation sees the
+          // new session and is refused. The row is read after the lock, so the flag is current.
+          const [vendor] = await tx.$queryRaw<Array<{ id: string; isActive: boolean }>>`
+            SELECT "id", "isActive" FROM "Vendor" WHERE "id" = ${data.vendorId} FOR SHARE`;
 
           if (!vendor) {
             throw new NotFoundException("Vendor not found");
+          }
+
+          if (!vendor.isActive) {
+            throw new DomainError(
+              DomainErrorCode.VendorInactive,
+              "This vendor is inactive and cannot start new sessions",
+              HttpStatus.CONFLICT,
+            );
           }
 
           const activeSession = await tx.session.findFirst({

@@ -40,6 +40,8 @@ model Vendor {
   name      String
   phone     String
   balance   Decimal  @default(0) @db.Decimal(12, 2)
+  // Inactive vendors keep every record and can still be paid, but cannot start new sessions.
+  isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   createdBy String?
@@ -175,6 +177,8 @@ model Payment {
   vendor  Vendor   @relation(fields: [vendorId], references: [id])
   session Session? @relation(fields: [sessionId], references: [id])
   creator User?    @relation("PaymentCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  // The PAYMENT_REVERSAL ledger entry that cancelled this payment, if any. The payment row itself never changes.
+  reversal LedgerEntry? @relation("PaymentReversal")
 
   @@index([createdBy])
 }
@@ -188,15 +192,23 @@ model LedgerEntry {
   notes     String?
   createdBy String?
   createdAt DateTime        @default(now())
+  // PAYMENT_REVERSAL only: the cancelled payment. Unique, so a payment can be reversed at most once.
+  reversesPaymentId String? @unique
+  // SESSION_CHARGE_CORRECTION only: the original SESSION_DUE entry whose charge this adjusts.
+  correctsEntryId   String?
 
   vendor  Vendor   @relation(fields: [vendorId], references: [id])
   session Session? @relation(fields: [sessionId], references: [id])
   creator User?    @relation("LedgerEntryCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  reversesPayment Payment?      @relation("PaymentReversal", fields: [reversesPaymentId], references: [id], onDelete: Restrict)
+  correctsEntry   LedgerEntry?  @relation("LedgerCorrection", fields: [correctsEntryId], references: [id], onDelete: Restrict)
+  corrections     LedgerEntry[] @relation("LedgerCorrection")
 
   @@index([vendorId, createdAt])
   @@index([sessionId])
   @@index([type, createdAt])
   @@index([createdBy])
+  @@index([correctsEntryId])
 }
 
 model InventoryMovement {
@@ -440,6 +452,9 @@ enum LedgerEntryType {
   BALANCE_ADJUSTMENT
   REFUND
   MANUAL_CORRECTION
+  OPENING_BALANCE
+  PAYMENT_REVERSAL
+  SESSION_CHARGE_CORRECTION
 }
 
 enum InventoryMovementType {
@@ -465,6 +480,9 @@ enum IdempotentOperationType {
   INVENTORY_ADJUSTMENT
   SESSION_START
   PHYSICAL_COUNT
+  OPENING_BALANCE
+  PAYMENT_REVERSAL
+  SESSION_CHARGE_CORRECTION
 }
 
 enum ProductType {
