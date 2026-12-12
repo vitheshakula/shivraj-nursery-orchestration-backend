@@ -2,6 +2,9 @@
   "name": "nursery-vendor-inventory-backend",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=22 <23"
+  },
   "scripts": {
     "start": "nest start",
     "start:dev": "nest start --watch",
@@ -10,6 +13,8 @@
     "typecheck:worker": "tsc -p tsconfig.worker.json",
     "cf:types": "wrangler types",
     "test": "node --test",
+    "test:db": "node --test --test-concurrency=1 test/sessions-start.db.test.js",
+    "test:db:migrate": "node test-support/test-db.js migrate",
     "format": "prettier --write \"src/**/*.ts\" \"prisma/**/*.prisma\"",
     "lint": "eslint \"src/**/*.ts\" --fix",
     "prisma:generate": "prisma generate",
