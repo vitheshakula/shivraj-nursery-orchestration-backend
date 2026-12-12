@@ -33,8 +33,10 @@ function createBarrier(parties, { timeoutMs = 5000, label = "barrier" } = {}) {
       }
       arrived += 1;
       if (arrived === 1) {
+        // Deliberately NOT unref'd: when this timer is the only thing a test waits on, an unref'd timer lets the
+        // event loop drain first and Node 22's test runner cancels the test ("event loop has already resolved").
+        // It is cleared as soon as the last party arrives, so a passing test never waits on it.
         timer = setTimeout(() => fail(new BarrierTimeoutError(label, arrived, parties, timeoutMs)), timeoutMs);
-        timer.unref();
       }
       if (arrived === parties) {
         clearTimeout(timer);

@@ -4,21 +4,56 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend:
+    name: Build and default tests
     runs-on: ubuntu-latest
     env:
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/nursery_ci
+      # Placeholder only: `prisma validate` needs the variable to exist, and nothing connects to it.
+      DATABASE_URL: postgresql://placeholder:placeholder@127.0.0.1:1/never_connected
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
+      - run: node --version && npm --version
       - run: npm ci
       - run: npx prisma validate
       - run: npx prisma generate
       - run: npm run build
-      - run: npm test
       - run: npm run typecheck:worker
+      - run: npm test
       - run: npm audit --omit=dev --audit-level=high
+
+  database:
+    name: Real PostgreSQL 17 regression suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: node --version && npm --version
+      - run: npm ci
+      - run: npx prisma generate
+      # The same guarded, disposable container the local harness uses (ownership label, token hash,
+      # 127.0.0.1:55432, provisioning marker). It holds no production data and no production credentials.
+      - name: Provision disposable PostgreSQL
+        run: bash scripts/test-db/up.sh --github-env
+      - name: Apply every migration to the empty database
+        run: npm run test:db:migrate
+      - name: Run the database suite
+        run: npm run test:db
+      - name: Remove the disposable database
+        if: always()
+        run: bash scripts/test-db/down.sh

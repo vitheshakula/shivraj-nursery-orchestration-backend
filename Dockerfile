@@ -38,4 +38,8 @@ COPY --from=builder --chown=node:node /app/prisma ./prisma
 USER node
 EXPOSE 4000
 
+# Liveness only (no dependency call). Cloudflare Containers uses its own ping; this serves local `docker run`.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||4000)+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
 CMD ["node", "dist/main.js"]

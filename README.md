@@ -79,6 +79,10 @@ Cloudflare, not through the Worker container. This has not been verified from th
 Do not set `cf-connecting-ip` while the `onrender.com` address is reachable directly: a caller could
 forge the header and obtain a fresh bucket per value.
 
+Production configuration is validated at start-up and the release, migration, backup and R2 procedures are in
+[docs/production-runbook.md](docs/production-runbook.md). `GET /api/health` is liveness; `GET /api/health/ready`
+checks the database.
+
 ### Limits
 
 - **Throttler state is held in memory.** It resets on restart or redeploy and is not shared between
