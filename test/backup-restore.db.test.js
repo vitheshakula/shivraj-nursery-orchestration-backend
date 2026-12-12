@@ -86,7 +86,7 @@ test("Backup and restore on the disposable database", { skip: skipReason() }, as
   });
 
   await t.test("restoring into the disposable database reproduces every row and amount exactly", async () => {
-    await db.prisma.$executeRawUnsafe(`DELETE FROM "LedgerEntry"`);
+    await db.prisma.$executeRawUnsafe(`TRUNCATE TABLE "LedgerEntry"`); // row triggers do not fire for TRUNCATE (documented limit)
     await db.prisma.$executeRawUnsafe(`UPDATE "Vendor" SET balance = 0`);
     await db.prisma.$executeRawUnsafe(`DELETE FROM "Plant"`);
     assert.notEqual(await tableCounts(), before);
@@ -95,6 +95,13 @@ test("Backup and restore on the disposable database", { skip: skipReason() }, as
     assert.equal(await tableCounts(), before);
     const [row] = await db.prisma.$queryRawUnsafe(`SELECT count(*)::int AS n FROM pg_trigger WHERE tgname = 'IssueItem_require_unit_price'`);
     assert.equal(row.n, 1, "triggers are restored too");
+    const [ledger] = await db.prisma.$queryRawUnsafe(`SELECT count(*)::int AS n FROM pg_trigger WHERE tgname = 'LedgerEntry_append_only' AND tgenabled = 'O'`);
+    assert.equal(ledger.n, 1, "the ledger append-only trigger is restored and enabled");
+    await assert.rejects(db.prisma.$executeRawUnsafe(`UPDATE "LedgerEntry" SET amount = amount + 1`), /append-only/);
+    const [checks] = await db.prisma.$queryRawUnsafe(`SELECT count(*)::int AS n FROM pg_constraint WHERE conname IN ('LedgerEntry_opening_balance_check','LedgerEntry_payment_reversal_check','LedgerEntry_charge_correction_check')`);
+    assert.equal(checks.n, 3, "ledger check constraints are restored");
+    const [uniq] = await db.prisma.$queryRawUnsafe(`SELECT count(*)::int AS n FROM pg_indexes WHERE indexname IN ('Session_vendorId_active_key','LedgerEntry_vendorId_opening_balance_key')`);
+    assert.equal(uniq.n, 2, "partial unique indexes are restored");
   });
 
   await t.test("the destination guard refuses anything that is not the verified disposable database", async () => {

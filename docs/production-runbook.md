@@ -14,7 +14,7 @@ moment. Items marked **UNVERIFIED** are facts about live infrastructure that thi
 | R2 bucket CORS | **UNVERIFIED** (section 9). |
 | Production migration status | **UNVERIFIED** (section 3 step 2). |
 | Production backups | **UNVERIFIED.** Treat as none until section 5 has been done once and a restore drill passed. |
-| Verified here | Node 22 build and default tests, PostgreSQL 17 migrations and the 208-test database suite (also under Node 22, 208/208), the Docker image, the deploy guards, backup and restore on a disposable database. |
+| Verified here | Node 22 build and default tests, PostgreSQL 17 migrations and the 208-test database suite (also under Node 22), the Docker image, the deploy guards, backup and restore on a disposable database. |
 
 ### Owner checklist: establish the unknowns (read-only; no values need to be pasted anywhere)
 
@@ -182,21 +182,53 @@ Login throttling is held in memory per instance, so it resets on restart; the Wo
 * Each request carries `x-correlation-id` and is logged with it; unexpected errors are logged server-side and
   returned generically.
 
-## 8. Ledger immutability: deferred to SRN-IMP-11 (needs an owner decision)
+## 8. Ledger immutability (migration `20261213000100_ledger_immutability`)
 
-Proposed: a `BEFORE UPDATE OR DELETE` row trigger on `LedgerEntry` raising an exception, so history cannot be changed
-by any code path. What was checked:
+A `BEFORE UPDATE OR DELETE` row trigger (`LedgerEntry_append_only`) makes `LedgerEntry` append-only.
 
-* No application code updates or deletes ledger rows; reversals and corrections append rows (verified by search in IMP-08).
-* `TRUNCATE` is not affected by row triggers, so the test harness `reset()` keeps working.
-* `pg_restore` inserts rows, so restores work.
-* **Conflict:** `LedgerEntry.createdBy` references `User` with `ON DELETE SET NULL`. Deleting a user issues an UPDATE on
-  their ledger rows, which a naive trigger would block. The design must allow exactly "`createdBy` becomes NULL" and nothing else.
-* **Recovery implication:** once installed, fixing a wrongly entered row needs the maintenance path: a documented
-  superuser procedure that disables the trigger in a transaction (`ALTER TABLE ... DISABLE TRIGGER`), after a backup, with
-  the change itself recorded. The owner must accept that this is how mistakes are fixed.
+| Operation | Result |
+|---|---|
+| `INSERT` (session charges, payments, opening balances, reversals, corrections, adjustments) | allowed, unchanged |
+| `DELETE` | rejected |
+| `UPDATE` of amount, type, vendor, session, reversal or correction reference, `createdAt`, notes, id | rejected |
+| `UPDATE` that sets `createdBy` from a user id to `NULL` and changes nothing else | **allowed** (PostgreSQL's `ON DELETE SET NULL` when a User is deleted) |
+| `createdBy` cleared together with any other change, or re-pointed to a user | rejected |
+| Deleting a `Session` that has ledger entries | rejected (its `ON DELETE SET NULL` would detach the charge); nothing in the application deletes sessions |
+| `TRUNCATE` | **not blocked** (row triggers do not fire). The test harness relies on this for cleanup. |
 
-Not installed in this change. No ledger rows were rewritten.
+Mistakes are corrected by appending `PAYMENT_REVERSAL` or `SESSION_CHARGE_CORRECTION` entries (both exist and are tested),
+never by editing a row. Restores work: `pg_restore` inserts rows and re-creates the trigger (verified).
+
+**Limits - say this plainly.** The trigger stops application bugs and accidental SQL. It does **not** stop a privileged
+database administrator: the table owner or a superuser can `ALTER TABLE ... DISABLE TRIGGER`, set
+`session_replication_role = replica`, `TRUNCATE`, or drop the trigger. Neon project owners hold that power. Do not describe the ledger as
+technically tamper-proof. Independent backups (section 5) are the real defence against privileged changes.
+
+**Emergency maintenance procedure** (only with the owner's explicit written authorization for one named row and reason; never from an assistant):
+
+1. Freeze writes and take a verified backup (section 5): `dump`, then `verify`. Stop if either fails.
+2. Record the owner's authorization, the row id, the exact intended change and the reason, outside the database.
+3. In one transaction on the intended database:
+   `BEGIN; ALTER TABLE "LedgerEntry" DISABLE TRIGGER "LedgerEntry_append_only";` the single `UPDATE`/`DELETE` by id;
+   `ALTER TABLE "LedgerEntry" ENABLE TRIGGER "LedgerEntry_append_only";` then re-check and `COMMIT`.
+   (A committed `DISABLE` stays in force, so the `ENABLE` before `COMMIT` is mandatory.)
+4. If the change touches an amount, correct `Vendor.balance` in the same transaction so it equals the ledger sum.
+5. Verify: `SELECT tgenabled FROM pg_trigger WHERE tgname = 'LedgerEntry_append_only';` returns `O`; run
+   `GET /api/reconciliation/integrity` and `/balances`; compare with the pre-change backup.
+6. Prefer an appended correcting entry whenever the business allows it; this procedure is the exception.
+
+Rollback of the migration itself: `DROP TRIGGER "LedgerEntry_append_only" ON "LedgerEntry"; DROP FUNCTION "ledger_entry_append_only"();`
+
+## 8a. Accepted limitations and open owner decisions
+
+* **Damaged returns (owner policy not decided).** A return marked `DAMAGED` is stored with its condition, but billing treats every
+  returned unit the same (the vendor is not charged for it) and the unit is added back to stock as if it were sellable. Nothing has
+  been changed; the owner must decide the liability and stock treatment before relying on damaged-return numbers.
+* **Operational report vendor list is unbounded.** `GET /api/analytics/operational-report` returns every vendor with a positive balance.
+  For a nursery's vendor count this is a small response; it becomes a problem only at thousands of vendors. Not changed.
+* **Reports use "today" in Asia/Kolkata**; an event during the IST midnight boundary belongs to the later day.
+* **Login throttling is in-memory per instance** (resets on restart).
+* **Unused enum values** cannot be removed from PostgreSQL.
 
 ## 9. R2 media
 

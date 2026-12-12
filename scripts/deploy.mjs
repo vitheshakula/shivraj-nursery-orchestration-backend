@@ -7,7 +7,7 @@
 //   node scripts/deploy.mjs release --confirm=production:shivraj-nursery-api
 //       verifies, checks migrations are already applied, then deploys the Worker
 //
-// Migration and release are separate on purpose: take and verify a backup (docs/operations/production-runbook.md),
+// Migration and release are separate on purpose: take and verify a backup (docs/production-runbook.md),
 // run `migrate`, confirm it, and only then `release`. Neither implies the other, and any failing step stops the
 // run with a non-zero exit status. Production values are read from .production.secrets and never printed.
 import { spawnSync } from "node:child_process";

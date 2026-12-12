@@ -96,3 +96,14 @@ test("the real script refuses before doing anything external when its guards fai
   assert.match(run.stderr, /--confirm/);
   assert.ok(!/postgresql:\/\//.test(run.stderr + run.stdout));
 });
+
+test("a failing step stops everything after it, and the release order ends with the deploy", () => {
+  const source = fs.readFileSync(path.join(__dirname, "../scripts/deploy.mjs"), "utf8");
+  assert.match(source, /if \(result\.error \|\| result\.status !== 0\) \{[\s\S]*?process\.exit\(result\.status \|\| 1\);/, "run() exits non-zero on any failure");
+  assert.ok(!/spawnSync\("npx"|spawnSync\("npm"/.test(source), "no step bypasses run()");
+  const release = source.slice(source.indexOf("} else {\n  run(\"build\""));
+  const order = ["build", "worker typecheck", "default tests", "migrations are applied", "wrangler deploy"].map((label) => release.indexOf(`run("${label}"`));
+  assert.ok(order.every((index, i) => index > -1 && (i === 0 || index > order[i - 1])), `order: ${order}`);
+  // The default suite skips the real-PostgreSQL tests; the release command must not claim otherwise.
+  assert.ok(!/test:db/.test(source), "release does not run the database suite: that guarantee comes from CI on the same commit");
+});

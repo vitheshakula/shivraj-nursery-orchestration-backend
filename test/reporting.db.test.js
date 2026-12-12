@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const test = require("node:test");
 const { skipReason, openTestDatabase } = require("../test-support/test-db.js");
+const { withLedgerTriggerOff } = require("../test-support/ledger-fixture.js");
 
 const skip = skipReason();
 const uuid = () => crypto.randomUUID();
@@ -40,7 +41,7 @@ test("Reporting and reconciliation on real PostgreSQL", { skip }, async (t) => {
   }
   const led = (w, type, amount, at, extra = {}) =>
     db.prisma.ledgerEntry.create({ data: { vendorId: w.vendor.id, type, amount, createdAt: new Date(at), ...extra } });
-  const setLedgerTime = (id, at) => db.prisma.$executeRawUnsafe(`UPDATE "LedgerEntry" SET "createdAt" = $1 WHERE id = $2`, new Date(at), id);
+  const setLedgerTime = (id, at) => withLedgerTriggerOff(db.prisma, (tx) => tx.$executeRawUnsafe(`UPDATE "LedgerEntry" SET "createdAt" = $1 WHERE id = $2`, new Date(at), id));
   async function closedSession(w, qty = 10) {
     const s = await sessions().startSession({ vendorId: w.vendor.id }, w.staff.id);
     await sessions().issueItems(s.id, { items: [{ plantId: w.plant.id, quantity: qty }] }, w.staff.id);
@@ -283,7 +284,7 @@ test("Reporting and reconciliation on real PostgreSQL", { skip }, async (t) => {
     await led(w, "PAYMENT_RECEIVED", -10, "2026-12-01T00:00:00Z");
     await led(w, "PAYMENT_RECEIVED", -10, "2026-12-01T00:00:01Z"); // second receipt, one payment
     assert.deepEqual(await codes(), ["PAYMENT_LEDGER_DUPLICATE"]);
-    await db.prisma.ledgerEntry.deleteMany({ where: { type: "PAYMENT_RECEIVED" } });
+    await withLedgerTriggerOff(db.prisma, (tx) => tx.ledgerEntry.deleteMany({ where: { type: "PAYMENT_RECEIVED" } }));
     await led(w, "PAYMENT_RECEIVED", -9.99, "2026-12-01T00:00:00Z");
     assert.deepEqual(await codes(), ["PAYMENT_LEDGER_AMOUNT_MISMATCH"]);
     const [issue] = (await recon().getIntegrityChecks()).issues;
@@ -297,7 +298,7 @@ test("Reporting and reconciliation on real PostgreSQL", { skip }, async (t) => {
     await led(w, "PAYMENT_REVERSAL", 12, "2026-12-02T00:00:00Z", { reversesPaymentId: p.id });
     assert.deepEqual(await codes(), ["REVERSAL_MISMATCH"]);
     const other = await db.fixtures.vendor();
-    await db.prisma.ledgerEntry.update({ where: { reversesPaymentId: p.id }, data: { amount: 10, vendorId: other.id } });
+    await withLedgerTriggerOff(db.prisma, (tx) => tx.ledgerEntry.update({ where: { reversesPaymentId: p.id }, data: { amount: 10, vendorId: other.id } }));
     assert.deepEqual(await codes(), ["REVERSAL_MISMATCH"], "a reversal booked to another vendor");
     await led(w, "OPENING_BALANCE", 500, "2026-12-03T00:00:00Z"); // after other entries
     assert.ok((await codes()).includes("OPENING_BALANCE_NOT_FIRST"));
@@ -309,7 +310,7 @@ test("Reporting and reconciliation on real PostgreSQL", { skip }, async (t) => {
     assert.deepEqual(await codes(), ["SESSION_CHARGE_MISSING"]);
     const due = await led(w, "SESSION_DUE", -5, "2026-12-01T00:00:00Z", { sessionId: closed.id });
     assert.deepEqual(await codes(), ["SESSION_CHARGE_NEGATIVE"]);
-    await db.prisma.ledgerEntry.update({ where: { id: due.id }, data: { amount: 100 } });
+    await withLedgerTriggerOff(db.prisma, (tx) => tx.ledgerEntry.update({ where: { id: due.id }, data: { amount: 100 } }));
     await led(w, "SESSION_CHARGE_CORRECTION", -150, "2026-12-02T00:00:00Z", { sessionId: closed.id, correctsEntryId: due.id });
     assert.deepEqual(await codes(), ["CORRECTION_NEGATIVE_CHARGE"]);
     const receipt = await led(w, "PAYMENT_RECEIVED", -1, "2026-12-02T00:00:00Z");

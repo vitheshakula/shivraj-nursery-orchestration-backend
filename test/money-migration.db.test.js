@@ -67,6 +67,9 @@ test("Exact-money migration on PostgreSQL 17", { skip }, async (t) => {
 
   const q = (sql, ...params) => scratch.$queryRawUnsafe(sql, ...params);
   const x = (sql, ...params) => scratch.$executeRawUnsafe(sql, ...params);
+  // This scratch database simulates the state before the exact-money migration and plants deliberately corrupt ledger
+  // values, which the later append-only trigger (20261213000100) rightly refuses. Disabled in this scratch database only.
+  await x(`ALTER TABLE "LedgerEntry" DISABLE TRIGGER "LedgerEntry_append_only"`);
   const typeOf = async (table, column) => {
     const [row] = await q(
       `SELECT data_type, numeric_precision::int AS p, numeric_scale::int AS s, is_nullable FROM information_schema.columns WHERE table_name = $1 AND column_name = $2`,

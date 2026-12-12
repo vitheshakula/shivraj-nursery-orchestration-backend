@@ -21,7 +21,8 @@ test("release readiness SQL on the disposable database", { skip: skipReason() },
     const rows = await run(db.prisma);
     assert.ok(rows.length >= 2);
     assert.ok(rows.every((r) => r.finding.startsWith("INFO")), JSON.stringify(findings(rows)));
-    assert.equal(rows.find((r) => r.finding.startsWith("INFO: applied migrations")).rows, 14n);
+    const onDisk = fs.readdirSync(path.join(__dirname, "../prisma/migrations"), { withFileTypes: true }).filter((e) => e.isDirectory()).length;
+    assert.equal(rows.find((r) => r.finding.startsWith("INFO: applied migrations")).rows, BigInt(onDisk));
   });
 
   await t.test("balance drift, an uncharged closed session and an active session with issued items are warnings", async () => {
