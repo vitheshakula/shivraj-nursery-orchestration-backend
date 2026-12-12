@@ -24,9 +24,22 @@ export class AnalyticsController {
     return this.analyticsService.getDashboardSummary();
   }
 
+  // Period totals by ledger-event date in Asia/Kolkata: ?period=today|yesterday|this-week|this-month,
+  // or ?from=YYYY-MM-DD&to=YYYY-MM-DD (both days inclusive).
+  @Get("financial-summary")
+  async getFinancialSummary(
+    @Query("period") period?: string,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+  ) {
+    return this.analyticsService.getFinancialSummary({ period, from, to });
+  }
+
   @Get("top-plants")
-  async getTopPlants() {
-    return this.analyticsService.getTopPlants();
+  async getTopPlants(
+    @Query("limit", new DefaultValuePipe(100), ParseIntPipe) limit: number,
+  ) {
+    return this.analyticsService.getTopPlants(limit);
   }
 
   @Get("vendors")

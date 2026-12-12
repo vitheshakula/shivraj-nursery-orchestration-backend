@@ -13,7 +13,7 @@
     "typecheck:worker": "tsc -p tsconfig.worker.json",
     "cf:types": "wrangler types",
     "test": "node --test",
-    "test:db": "node --test --test-concurrency=1 test/sessions-start.db.test.js test/sessions-lifecycle.db.test.js test/inventory-soft-stock.db.test.js test/idempotency.db.test.js test/money.db.test.js test/money-migration.db.test.js test/auth-replay.db.test.js test/vendor-finance.db.test.js test/vendor-finance-http.db.test.js",
+    "test:db": "node --test --test-concurrency=1 test/sessions-start.db.test.js test/sessions-lifecycle.db.test.js test/inventory-soft-stock.db.test.js test/idempotency.db.test.js test/money.db.test.js test/money-migration.db.test.js test/auth-replay.db.test.js test/vendor-finance.db.test.js test/vendor-finance-http.db.test.js test/reporting.db.test.js",
     "test:db:migrate": "node test-support/test-db.js migrate",
     "format": "prettier --write \"src/**/*.ts\" \"prisma/**/*.prisma\"",
     "lint": "eslint \"src/**/*.ts\" --fix",

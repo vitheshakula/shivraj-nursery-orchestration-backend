@@ -303,7 +303,7 @@ test("validation: unknown properties and oversized item lists are rejected for a
 
 test("authorization: staff keep operational routes and are refused management routes; public routes need no token", async () => {
   const staff = sign({ sub: ID.staff, email: "staff@example.test", role: "STAFF" });
-  for (const route of ["/api/admin/users", "/api/analytics/dashboard", "/api/reconciliation/summary", "/api/admin/media", "/api/admin/content/site-settings"]) {
+  for (const route of ["/api/admin/users", "/api/analytics/dashboard", "/api/reconciliation/summary", "/api/reconciliation/integrity", "/api/analytics/financial-summary?period=today", "/api/admin/media", "/api/admin/content/site-settings"]) {
     assert.equal((await call(shared.url, "GET", route, { token: staff })).status, 403, route);
   }
   assert.equal((await call(shared.url, "POST", `/api/plants/${crypto.randomUUID()}/stock-count`, { token: staff, body: { countedQuantity: 1, expectedStock: 0 } })).status, 403);

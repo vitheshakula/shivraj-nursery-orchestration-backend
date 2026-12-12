@@ -29,6 +29,12 @@ export class ReconciliationController {
     return this.reconciliationService.getBalanceReconciliation();
   }
 
+  // Read-only diagnostics: ledger/payment/session/return consistency. Never repairs anything.
+  @Get("integrity")
+  async getIntegrityChecks() {
+    return this.reconciliationService.getIntegrityChecks();
+  }
+
   @Get("adjustments")
   async getAdjustmentHistory(
     @Query("limit", new DefaultValuePipe(100), ParseIntPipe) limit: number,
