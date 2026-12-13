@@ -6,6 +6,7 @@ const {
   parseTestDatabaseUrl,
   validateProvisioningEnv,
   verifyContainerInspect,
+  selectedMajor,
   isolatedEnv,
   redact,
   skipReason,
@@ -102,7 +103,8 @@ const inspect = (overrides = {}) => {
   };
   return structuredClone(Object.assign(base, overrides));
 };
-const verify = (value) => verifyContainerInspect(value, { containerId: CONTAINER_ID, token: TOKEN });
+// The default-environment helper ignores any TEST_DB_PG_MAJOR in the shell, so it always asserts the 17 default.
+const verify = (value) => verifyContainerInspect(value, { containerId: CONTAINER_ID, token: TOKEN }, {});
 
 test("the project's own container passes identity verification", () => {
   assert.doesNotThrow(() => verify(inspect()));
@@ -123,7 +125,83 @@ test("a container with the wrong id, name, label, token, port, state or image is
   assert.throws(() => verify(exposed), /port binding/);
   const wrongImage = inspect();
   wrongImage.Config.Image = "postgres:18-alpine";
-  assert.throws(() => verify(wrongImage), /PostgreSQL 17/);
+  assert.throws(() => verify(wrongImage), /PostgreSQL 17/); // the default environment still requires 17
+});
+
+const PG18 = { TEST_DB_PG_MAJOR: "18" };
+const withImage = (image) => {
+  const value = inspect();
+  value.Config.Image = image;
+  return value;
+};
+const verifyWith = (value, env) => verifyContainerInspect(value, { containerId: CONTAINER_ID, token: TOKEN }, env);
+
+test("PostgreSQL 17 is the default and needs no selection", () => {
+  assert.equal(selectedMajor({}), 17);
+  assert.equal(selectedMajor({ TEST_DB_PG_MAJOR: "" }), 17);
+  assert.equal(selectedMajor({ TEST_DB_PG_MAJOR: "17" }), 17);
+  assert.doesNotThrow(() => verifyWith(withImage("postgres:17.12-alpine"), {}));
+  assert.doesNotThrow(() => verifyWith(withImage("postgres:17-alpine"), {}));
+});
+
+test("PostgreSQL 18 must be selected explicitly and then accepts only an 18 image", () => {
+  assert.equal(selectedMajor(PG18), 18);
+  assert.doesNotThrow(() => verifyWith(withImage("postgres:18.7-alpine"), PG18));
+  assert.throws(() => verifyWith(withImage("postgres:18.7-alpine"), {}), /PostgreSQL 17/, "no silent switch to 18");
+});
+
+test("an image of the other major is rejected in both directions", () => {
+  assert.throws(() => verifyWith(withImage("postgres:17.12-alpine"), PG18), /PostgreSQL 18/);
+  assert.throws(() => verifyWith(withImage("postgres:18-alpine"), { TEST_DB_PG_MAJOR: "17" }), /PostgreSQL 17/);
+});
+
+test("unsupported majors and malformed selections fail closed", () => {
+  for (const bad of ["16", "19", "180", "1", "x", "17.1", " 17", "018", "17;"]) {
+    assert.throws(() => selectedMajor({ TEST_DB_PG_MAJOR: bad }), (error) => error instanceof TestDbSafetyError && /TEST_DB_PG_MAJOR/.test(error.message), bad);
+    assert.throws(() => verifyWith(inspect(), { TEST_DB_PG_MAJOR: bad }), TestDbSafetyError, bad);
+  }
+});
+
+test("image tags stay strictly validated", () => {
+  for (const image of ["postgres:18", "postgres:18.7", "postgres:180-alpine", "postgres:18.7-alpine-extra", "postgres:18.7-bookworm", "evil/postgres:18.7-alpine", "postgres:18.7-alpine@sha256:x", "postgres:latest"]) {
+    assert.throws(() => verifyWith(withImage(image), PG18), /PostgreSQL 18/, image);
+  }
+});
+
+test("container identity is still enforced when PostgreSQL 18 is selected", () => {
+  const good = () => withImage("postgres:18.7-alpine");
+  assert.throws(() => verifyWith({ ...good(), Id: "c".repeat(64) }, PG18), /id does not match/);
+  assert.throws(() => verifyWith({ ...good(), Name: "/nursery-test-pg-18" }, PG18), /name does not match/);
+  const noLabel = good();
+  delete noLabel.Config.Labels["nursery.shivraj.test-db"];
+  assert.throws(() => verifyWith(noLabel, PG18), /ownership label/);
+  const badToken = good();
+  badToken.Config.Labels["nursery.shivraj.test-db.token-sha256"] = "0".repeat(64);
+  assert.throws(() => verifyWith(badToken, PG18), /token label/);
+  const wrongPort = good();
+  wrongPort.HostConfig.PortBindings["5432/tcp"][0].HostPort = "55433";
+  assert.throws(() => verifyWith(wrongPort, PG18), /port binding/);
+  const exposed = good();
+  exposed.HostConfig.PortBindings["5432/tcp"][0].HostIp = "0.0.0.0";
+  assert.throws(() => verifyWith(exposed, PG18), /port binding/);
+  assert.throws(() => verifyWith(Object.assign(good(), { State: { Running: false } }), PG18), /not running/);
+});
+
+test("a missing or wrong marker token cannot be a valid provisioning", () => {
+  assert.throws(() => validateProvisioningEnv({ TEST_DB_CONTAINER_ID: CONTAINER_ID }), /TEST_DB_TOKEN/);
+  assert.throws(() => validateProvisioningEnv({ TEST_DB_TOKEN: "z".repeat(64), TEST_DB_CONTAINER_ID: CONTAINER_ID }), /TEST_DB_TOKEN/);
+});
+
+test("production-shaped destinations are rejected as test databases", () => {
+  for (const url of [
+    "postgresql://neondb_owner:pw@ep-example-123456.ap-southeast-1.aws.neon.tech/neondb?sslmode=require",
+    "postgresql://neondb_owner:pw@ep-example-123456-pooler.ap-southeast-1.aws.neon.tech/neondb",
+    "postgresql://nursery_test_user:pw@ep-example-123456.ap-southeast-1.aws.neon.tech:5432/nursery_test_main",
+    "postgresql://nursery_test_user:pw@127.0.0.1:5432/nursery_test_main",
+    "postgresql://nursery_test_user:pw@127.0.0.1:55432/neondb",
+  ]) {
+    assert.throws(() => parseTestDatabaseUrl(url), TestDbSafetyError, url.replace(/:[^:@/]*@/, ":***@"));
+  }
 });
 
 test("the harness never falls back to DATABASE_URL", () => {

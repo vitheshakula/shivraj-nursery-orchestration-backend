@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Linux/CI counterpart of up.ps1: provisions the same disposable PostgreSQL 17 container with the same
+# Linux/CI counterpart of up.ps1: provisions the same disposable PostgreSQL container (17 by default;
+# TEST_DB_IMAGE_TAG=18.7-alpine selects 18 explicitly) with the same
 # ownership label, token hash, 127.0.0.1:55432 binding and provisioning marker, so test-support/test-db.js
 # verifies it exactly as it verifies the Windows one. Nothing about the safety checks is relaxed.
 #
@@ -31,9 +32,12 @@ done
 [ "$MODE" != 'github' ] || [ -n "${GITHUB_ENV:-}" ] || { echo "GITHUB_ENV is not set" >&2; exit 2; }
 [ "$MODE" != 'file' ] || [ -n "$TARGET" ] || { echo "--shell-file needs a path" >&2; exit 2; }
 
-if ! [[ "${IMAGE#postgres:}" =~ ^17(\.[0-9]+)?-alpine$ ]]; then
-  echo "TEST_DB_IMAGE_TAG must be a PostgreSQL 17 alpine tag" >&2; exit 2
+if ! [[ "${IMAGE#postgres:}" =~ ^(17|18)(\.[0-9]+)?-alpine$ ]]; then
+  echo "TEST_DB_IMAGE_TAG must be a PostgreSQL 17 or 18 alpine tag" >&2; exit 2
 fi
+MAJOR="${IMAGE#postgres:}"; MAJOR="${MAJOR:0:2}"
+# PostgreSQL 18 images keep data under /var/lib/postgresql/18/docker, so the in-memory volume sits one level higher.
+if [ "$MAJOR" -ge 18 ]; then DATA_MOUNT=/var/lib/postgresql; else DATA_MOUNT=/var/lib/postgresql/data; fi
 if [ -n "${TEST_DATABASE_URL:-}" ]; then
   echo "TEST_DATABASE_URL is already set in this environment; run down.sh first" >&2; exit 2
 fi
@@ -64,7 +68,7 @@ ID="$(POSTGRES_PASSWORD="$PASSWORD" docker run -d \
   -e "POSTGRES_USER=${USER_NAME}" \
   -e POSTGRES_PASSWORD \
   -e "POSTGRES_DB=${DB}" \
-  --tmpfs /var/lib/postgresql/data \
+  --tmpfs "$DATA_MOUNT" \
   "$IMAGE")"
 [[ "$ID" =~ ^[0-9a-f]{64}$ ]] || { echo "unexpected container id" >&2; exit 1; }
 
@@ -79,16 +83,16 @@ done
 [ "$READY" = 1 ] || { echo "PostgreSQL did not become ready within 60 seconds" >&2; false; }
 
 VERSION="$(docker exec "$ID" psql -U "$USER_NAME" -d "$DB" -tAc 'SHOW server_version' | head -n1)"
-[[ "$VERSION" =~ ^17\. ]] || { echo "Expected PostgreSQL 17, got '$VERSION'" >&2; false; }
+[[ "$VERSION" =~ ^${MAJOR}\. ]] || { echo "Expected PostgreSQL ${MAJOR}, got '$VERSION'" >&2; false; }
 
 docker exec "$ID" psql -U "$USER_NAME" -d "$DB" -v ON_ERROR_STOP=1 -c \
   "CREATE SCHEMA test_harness; CREATE TABLE test_harness.provision (token text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()); INSERT INTO test_harness.provision (token) VALUES ('${TOKEN}');" >/dev/null
 
 URL="postgresql://${USER_NAME}:${PASSWORD}@127.0.0.1:${PORT}/${DB}"
 if [ "$MODE" = 'github' ]; then
-  { echo "TEST_DATABASE_URL=${URL}"; echo "TEST_DB_TOKEN=${TOKEN}"; echo "TEST_DB_CONTAINER_ID=${ID}"; } >> "$GITHUB_ENV"
+  { echo "TEST_DATABASE_URL=${URL}"; echo "TEST_DB_TOKEN=${TOKEN}"; echo "TEST_DB_CONTAINER_ID=${ID}"; echo "TEST_DB_PG_MAJOR=${MAJOR}"; } >> "$GITHUB_ENV"
 else
-  ( umask 077; { echo "export TEST_DATABASE_URL='${URL}'"; echo "export TEST_DB_TOKEN='${TOKEN}'"; echo "export TEST_DB_CONTAINER_ID='${ID}'"; } > "$TARGET" )
+  ( umask 077; { echo "export TEST_DATABASE_URL='${URL}'"; echo "export TEST_DB_TOKEN='${TOKEN}'"; echo "export TEST_DB_CONTAINER_ID='${ID}'"; echo "export TEST_DB_PG_MAJOR='${MAJOR}'"; } > "$TARGET" )
 fi
 trap - ERR
 echo "Test database ready: container ${ID:0:12}, PostgreSQL ${VERSION}, 127.0.0.1:${PORT}/${DB}"

@@ -11,7 +11,10 @@
 //  * The source is only ever BACKUP_DATABASE_URL. DATABASE_URL and .env files are never read.
 //  * --confirm-host must equal the URL's host, so a wrong environment variable cannot back up the wrong server.
 //  * Credentials travel in environment variables (never on a command line, in a file, or in output).
-//  * pg_dump/pg_restore run in the pinned postgres:17 image, so no local PostgreSQL client is needed.
+//  * pg_dump/pg_restore run in a pinned postgres alpine image, so no local PostgreSQL client is needed. The image is
+//    postgres:17.12-alpine unless BACKUP_PG_IMAGE names another 17.x or 18.x alpine tag (for a PostgreSQL 18 server use
+//    BACKUP_PG_IMAGE=postgres:18.7-alpine). The tool asks the server for its major version and refuses a client older
+//    than the server, and refuses to restore into a server of a different major than the one that was dumped.
 //  * The dump is AES-256-GCM encrypted while it streams; no plaintext dump ever touches the disk.
 //  * Every step failure exits non-zero and removes the partial output.
 //  * restore-test refuses any destination except the verified disposable test database (test-support/test-db.js).
@@ -78,10 +81,57 @@ function dockerArgs(conn, image, extra) {
   };
 }
 
-function image() {
-  const value = process.env.BACKUP_PG_IMAGE ?? DEFAULT_IMAGE;
-  if (!/^postgres:17[\w.-]*$/.test(value)) throw new BackupError("BACKUP_PG_IMAGE must be a postgres:17 image (the production server is PostgreSQL 17)");
+const SUPPORTED_MAJORS = [17, 18];
+const IMAGE_PATTERN = /^postgres:(17|18)(\.\d+)?-alpine$/;
+
+/** The postgres image whose pg_dump/pg_restore are used. Only 17.x and 18.x alpine tags are accepted. */
+export function resolveImage(env = process.env) {
+  const value = env.BACKUP_PG_IMAGE ?? DEFAULT_IMAGE;
+  if (!IMAGE_PATTERN.test(value)) {
+    throw new BackupError("BACKUP_PG_IMAGE must be a postgres:17.x-alpine or postgres:18.x-alpine tag (for example postgres:18.7-alpine)");
+  }
   return value;
+}
+
+export function imageMajor(imageName) {
+  const match = IMAGE_PATTERN.exec(imageName);
+  if (!match) throw new BackupError("not a supported postgres image");
+  return Number(match[1]);
+}
+
+function image() {
+  return resolveImage();
+}
+
+/** pg_dump refuses a server newer than itself. Fail before connecting any further, with the fix named. */
+export function assertClientCanDump(serverMajor, clientMajor) {
+  if (!SUPPORTED_MAJORS.includes(serverMajor)) throw new BackupError(`The database server is PostgreSQL ${serverMajor}, which this tool does not support (17 or 18)`);
+  if (clientMajor < serverMajor) {
+    throw new BackupError(`The database server is PostgreSQL ${serverMajor} but the client image is PostgreSQL ${clientMajor}. Set BACKUP_PG_IMAGE=postgres:${serverMajor}.x-alpine (for example postgres:18.7-alpine).`);
+  }
+}
+
+/** A dump is restored only into a server of the same major, with a client at least that new. */
+export function assertRestoreCompatible({ dumpedMajor, destinationMajor, clientMajor }) {
+  if (dumpedMajor !== undefined && dumpedMajor !== destinationMajor) {
+    throw new BackupError(`The backup came from PostgreSQL ${dumpedMajor} but the destination is PostgreSQL ${destinationMajor}. Provision the matching disposable database (scripts/test-db/up.ps1 -ImageTag ${dumpedMajor}.x-alpine).`);
+  }
+  if (clientMajor < destinationMajor) {
+    throw new BackupError(`The client image is PostgreSQL ${clientMajor}, older than the destination server (${destinationMajor}). Set BACKUP_PG_IMAGE accordingly.`);
+  }
+}
+
+/** Asks the server itself which major it runs (through psql in the same pinned image). */
+export async function serverMajorOf(conn) {
+  const tool = runTool(conn, "psql", ["-X", "-tAc", "SHOW server_version_num"], { stdout: true });
+  let out = "";
+  tool.child.stdout.on("data", (d) => (out += d));
+  const { code, stderr } = await tool.done;
+  const num = Number(out.trim());
+  if (code !== 0 || !Number.isInteger(num) || num < 100000) {
+    throw new BackupError(`Could not read the server version${stderr ? `: ${stderr.slice(0, 300)}` : ""}`);
+  }
+  return Math.floor(num / 10000);
 }
 
 /** Spawn a postgres client tool in a throwaway container. Resolves with its exit code and stderr. */
@@ -184,7 +234,9 @@ export async function dumpBackup({ conn, key, outDir }) {
     for (const f of [file, `${file}.manifest.json`]) fs.rmSync(f, { force: true });
   };
   try {
-    const tool = runTool(conn, "pg_dump", ["--format=custom", "--schema=public", "--no-owner", "--no-privileges"], { stdout: true });
+    const serverMajor = await serverMajorOf(conn);
+    assertClientCanDump(serverMajor, imageMajor(image()));
+    const tool = runTool(conn, "pg_dump",["--format=custom", "--schema=public", "--no-owner", "--no-privileges"], { stdout: true });
     await pipeline(tool.child.stdout, new Encrypt(key), fs.createWriteStream(file, { mode: 0o600 }));
     const { code, stderr } = await tool.done;
     if (code !== 0) throw new BackupError(`pg_dump failed (exit ${code})${stderr ? `: ${stderr.slice(0, 300)}` : ""}`);
@@ -195,6 +247,7 @@ export async function dumpBackup({ conn, key, outDir }) {
       bytes: fs.statSync(file).size,
       sha256: sha256File(file),
       postgresImage: image(),
+      serverMajor,
     };
     fs.writeFileSync(`${file}.manifest.json`, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
     const { entries } = await verifyBackup(file, key, conn);
@@ -218,7 +271,11 @@ function disposableDestination() {
 
 export async function restoreIntoDisposable(file, key) {
   const dest = disposableDestination();
-  const { entries } = await verifyBackup(file, key, dest); // authenticates the whole file before any write
+  const { entries, manifest } = await verifyBackup(file, key, dest); // authenticates the whole file before any write
+  const destinationMajor = await serverMajorOf(dest);
+  const selected = createRequire(import.meta.url)("../../test-support/test-db.js").selectedMajor();
+  if (destinationMajor !== selected) throw new BackupError(`The destination server is PostgreSQL ${destinationMajor}, not the selected ${selected}`);
+  assertRestoreCompatible({ dumpedMajor: manifest.serverMajor, destinationMajor, clientMajor: imageMajor(image()) });
   const tool = runTool(dest, "pg_restore", ["--clean", "--if-exists", "--no-owner", "--no-privileges", "--exit-on-error", `--dbname=${dest.database}`], { stdin: true, interactive: true });
   try {
     await pipeline(fs.createReadStream(file), new Decrypt(key), tool.child.stdin);

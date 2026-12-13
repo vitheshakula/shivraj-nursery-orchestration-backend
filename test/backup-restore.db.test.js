@@ -6,7 +6,10 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const test = require("node:test");
-const { skipReason, openTestDatabase } = require("../test-support/test-db.js");
+const { skipReason, openTestDatabase, selectedMajor } = require("../test-support/test-db.js");
+
+// The backup client image must be at least as new as the server, so the test names it from the selected major.
+const IMAGE_FOR_MAJOR = { 17: "postgres:17.12-alpine", 18: "postgres:18.7-alpine" };
 
 test("Backup and restore on the disposable database", { skip: skipReason() }, async (t) => {
   const lib = await import("../scripts/backup/pg-backup.mjs");
@@ -17,6 +20,12 @@ test("Backup and restore on the disposable database", { skip: skipReason() }, as
     fs.rmSync(outDir, { recursive: true, force: true });
   });
 
+  const previousImage = process.env.BACKUP_PG_IMAGE;
+  process.env.BACKUP_PG_IMAGE = IMAGE_FOR_MAJOR[selectedMajor()];
+  t.after(() => {
+    if (previousImage === undefined) delete process.env.BACKUP_PG_IMAGE;
+    else process.env.BACKUP_PG_IMAGE = previousImage;
+  });
   const realToken = process.env.TEST_DB_TOKEN;
   const key = crypto.randomBytes(32);
   const conn = lib.parseSource(process.env.TEST_DATABASE_URL);
@@ -136,10 +145,24 @@ test("Backup and restore on the disposable database", { skip: skipReason() }, as
       const wrong = { ...conn, password: "WRONG-PASSWORD-VALUE" };
       await assert.rejects(lib.dumpBackup({ conn: wrong, key, outDir: emptyDir }), (error) => {
         assert.ok(!error.message.includes("WRONG-PASSWORD-VALUE"), "password never appears in errors");
-        return /pg_dump failed/.test(error.message);
+        // The server-version probe now runs first and fails on a bad password before pg_dump starts.
+        return /pg_dump failed|Could not read the server version/.test(error.message);
       });
       assert.deepEqual(fs.readdirSync(emptyDir), [], "a failed backup removes its partial output");
     } finally {
+      fs.rmSync(emptyDir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test("a client image older than the running server is refused before anything is written", { skip: selectedMajor() < 18 && "needs a PostgreSQL 18 server" }, async () => {
+    const previous = process.env.BACKUP_PG_IMAGE;
+    process.env.BACKUP_PG_IMAGE = IMAGE_FOR_MAJOR[17];
+    const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), "srn-backup-old-client-"));
+    try {
+      await assert.rejects(lib.dumpBackup({ conn, key, outDir: emptyDir }), /server is PostgreSQL 18 but the client image is PostgreSQL 17/);
+      assert.deepEqual(fs.readdirSync(emptyDir), [], "a refused dump leaves no file");
+    } finally {
+      process.env.BACKUP_PG_IMAGE = previous;
       fs.rmSync(emptyDir, { recursive: true, force: true });
     }
   });

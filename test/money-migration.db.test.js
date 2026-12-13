@@ -23,7 +23,7 @@ const MONEY_COLUMNS = [
   ["LedgerEntry", "amount"],
 ];
 
-test("Exact-money migration on PostgreSQL 17", { skip }, async (t) => {
+test("Exact-money migration on PostgreSQL", { skip }, async (t) => {
   const db = await openTestDatabase();
   const scratchName = `nursery_test_mig_${crypto.randomBytes(4).toString("hex")}`;
   const scratchUrl = (() => {

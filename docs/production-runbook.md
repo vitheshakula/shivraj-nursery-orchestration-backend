@@ -14,7 +14,7 @@ moment. Items marked **UNVERIFIED** are facts about live infrastructure that thi
 | R2 bucket CORS | **UNVERIFIED** (section 9). |
 | Production migration status | **UNVERIFIED** (section 3 step 2). |
 | Production backups | **UNVERIFIED.** Treat as none until section 5 has been done once and a restore drill passed. |
-| Verified here | Node 22 build and default tests, PostgreSQL 17 migrations and the 208-test database suite (also under Node 22), the Docker image, the deploy guards, backup and restore on a disposable database. |
+| Verified here | Node 22 build and default tests, all 15 migrations and the 226-test database suite on both PostgreSQL 17.12 and 18.7 (13 Dec 2026, local Docker), a 7-to-15 migration rehearsal on a restored PG 18.7 backup, the Docker image, the deploy guards, backup and restore on a disposable database. |
 
 ### Owner checklist: establish the unknowns (read-only; no values need to be pasted anywhere)
 
@@ -33,7 +33,7 @@ moment. Items marked **UNVERIFIED** are facts about live infrastructure that thi
 ## 2. Release pipeline
 
 CI (`.github/workflows/ci.yml`) runs two jobs on every push: build, worker typecheck, the default tests and `npm
-audit`; and a second job that provisions the same guarded disposable PostgreSQL 17 container the local harness uses,
+audit`; and a second job, run once for PostgreSQL 17.12 and once for 18.7, that provisions the same guarded disposable container the local harness uses,
 applies all migrations to the empty database, and runs the database suite. Production credentials are never given to
 CI. `npm run lint` is not run: it has `--fix` and there is no ESLint configuration, so it cannot report anything.
 
@@ -105,8 +105,21 @@ Never run these steps from an assistant. Order matters.
 
 ## 5. Backup and recovery (owner-operated)
 
-`scripts/backup/pg-backup.mjs` makes a logical backup (`pg_dump --format=custom --schema=public`) inside the pinned
-`postgres:17` image, so the PostgreSQL client version always matches the server. Docker is needed on the machine you run it from.
+`scripts/backup/pg-backup.mjs` makes a logical backup (`pg_dump --format=custom --schema=public`) inside a pinned
+`postgres:<17|18>.x-alpine` image, so no local PostgreSQL client is needed. Docker is needed on the machine you run it from.
+
+**Supported PostgreSQL versions: 17 and 18.** 17 is the default everywhere; 18 is always an explicit choice. The
+production server was reported as PostgreSQL 18.7 on 13 December 2026, so production backups need the 18 client:
+
+```
+$env:BACKUP_PG_IMAGE = 'postgres:18.7-alpine'      # PowerShell; bash: export BACKUP_PG_IMAGE=postgres:18.7-alpine
+```
+
+* The tool asks the server for its major version (`SHOW server_version_num`) and **refuses a client older than the server**
+  (a PostgreSQL 17 `pg_dump` cannot dump a 18 server) before it dumps anything. Only `postgres:17[.n]-alpine` and
+  `postgres:18[.n]-alpine` tags are accepted; anything else fails.
+* The manifest records `serverMajor`. `restore-test` refuses a destination of a different major than the dump.
+* Verify the client first: `docker run --rm postgres:18.7-alpine pg_dump --version`.
 
 * The dump is **encrypted while it streams** (AES-256-GCM); no plaintext dump is written to disk. A manifest records
   size, SHA-256 and time. No credentials are written anywhere or printed.
@@ -117,7 +130,7 @@ Never run these steps from an assistant. Order matters.
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 # take a backup (shell session only; the URL is the direct, non-pooled Neon connection string)
-export BACKUP_DATABASE_URL='postgresql://...'   BACKUP_ENCRYPTION_KEY='<64 hex>'
+export BACKUP_DATABASE_URL='postgresql://...'   BACKUP_ENCRYPTION_KEY='<64 hex>'   BACKUP_PG_IMAGE='postgres:18.7-alpine'
 node scripts/backup/pg-backup.mjs dump --out ../backups --confirm-host=<database host>
 
 # prove it is readable and unaltered
@@ -127,12 +140,35 @@ node scripts/backup/pg-backup.mjs verify --file ../backups/<file>.dump.enc
 `--confirm-host` must equal the URL's host, so a stale shell variable cannot back up the wrong server. A failed dump
 deletes its partial output and exits non-zero. `dump` verifies the file it just wrote before reporting success.
 
-**Restore drill (do this before trusting the backups, then every quarter).** `restore-test` restores only into the
-disposable test database that `scripts/test-db` provisions and `test-support/test-db.js` verifies (container label,
-token, port, image); it refuses anything else. That proves the file restores. To restore for real, create an empty
-Neon branch or database, use `pg_restore --clean --if-exists --no-owner --dbname=<new database>` in the same image
-after decrypting, run `prisma migrate status`, compare row counts and vendor balances with the source, and only then
-repoint the application.
+**Restore drill and migration rehearsal (do this before the first production migration, then every quarter).**
+`restore-test` restores only into the disposable test database that `scripts/test-db` provisions and
+`test-support/test-db.js` verifies (container label, token hash, 127.0.0.1:55432, provisioning marker, user, database
+name and the live server major). It refuses anything else. Use only synthetic or backup data on the owner's machine.
+These exact commands were run on 13 Dec 2026 against PostgreSQL 18.7 (PowerShell, from `Orchestration Backend`):
+
+```
+# 1. Provision the disposable PostgreSQL 18.7 database (sets TEST_* variables for this session only)
+. .\scripts\test-db\up.ps1 -ImageTag 18.7-alpine
+
+# 2. Restore the encrypted backup into it. The key comes from your password manager, not from a file in the repo.
+$env:BACKUP_PG_IMAGE = 'postgres:18.7-alpine'
+$env:BACKUP_ENCRYPTION_KEY = '<64 hex from your password manager>'   # typed in this session only; never saved to a file
+node scripts/backup/pg-backup.mjs restore-test --file <path>\<file>.dump.enc
+
+# 3. Apply the pending migrations to the RESTORED copy, through the guarded path
+npm run test:db:migrate -- --restored
+```
+
+* `restore-test` refuses a destination of a different PostgreSQL major than the dump (a 18 backup into a 17 database fails).
+* `test:db:migrate` (without `--restored`) still refuses any database that contains rows. `--restored` allows rows
+  **only after** the full disposable-database identity proof above, ignores `DATABASE_URL` and `.env`, and needs tables to exist.
+* Afterwards compare counts and vendor balances with the source, and run the two preflight scripts in `prisma/preflight`.
+* Clean up: `. .\scripts\test-db\down.ps1` removes only the container carrying this project's label and clears the `TEST_*` variables; also clear `BACKUP_ENCRYPTION_KEY` and `BACKUP_PG_IMAGE`.
+* Linux/CI equivalents: `TEST_DB_IMAGE_TAG=18.7-alpine bash scripts/test-db/up.sh --shell-file <path>`, `source <path>`, `bash scripts/test-db/down.sh`.
+
+To restore for real, create an empty Neon branch or database, use `pg_restore --clean --if-exists --no-owner --dbname=<new database>`
+in the same image after decrypting, run `prisma migrate status`, compare row counts and vendor balances with the source, and
+only then repoint the application. That real restore path was **not** executed here (it needs production access).
 
 **Policy to adopt (owner decision; none of this is automated):**
 

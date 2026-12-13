@@ -10,7 +10,7 @@ $Name = 'nursery-test-pg'
 $LabelKey = 'nursery.shivraj.test-db'
 
 function Clear-TestSession {
-    foreach ($v in 'TEST_DATABASE_URL', 'TEST_DB_TOKEN', 'TEST_DB_CONTAINER_ID') {
+    foreach ($v in 'TEST_DATABASE_URL', 'TEST_DB_TOKEN', 'TEST_DB_CONTAINER_ID', 'TEST_DB_PG_MAJOR') {
         Remove-Item "Env:\$v" -ErrorAction SilentlyContinue
     }
 }

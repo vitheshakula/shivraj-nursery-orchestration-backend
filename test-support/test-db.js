@@ -7,6 +7,10 @@
 // token hash, and the database must hold the provisioning marker with the
 // matching token. DATABASE_URL and .env files are never read for the choice.
 //
+// PostgreSQL major: 17 by default. 18 only when the session explicitly selects it through TEST_DB_PG_MAJOR
+// (scripts/test-db/up.* set it from the image tag). The container image and the live server version must both
+// match the selected major; any other value fails closed.
+//
 // CLI (used by `npm run test:db:migrate`): node test-support/test-db.js migrate
 
 const crypto = require("node:crypto");
@@ -26,8 +30,8 @@ const EXPECTED = Object.freeze({
   labelKey: "nursery.shivraj.test-db",
   labelValue: "owner",
   hashLabelKey: "nursery.shivraj.test-db.token-sha256",
-  imagePrefix: "postgres:17",
-  majorVersion: 17,
+  supportedMajors: Object.freeze([17, 18]),
+  defaultMajor: 17,
   allowedParams: Object.freeze(["connection_limit"]),
 });
 
@@ -39,6 +43,17 @@ class TestDbSafetyError extends Error {
     super(`unsafe test database: ${reason}`);
     this.name = "TestDbSafetyError";
   }
+}
+
+/** PostgreSQL major the disposable container must run: 17 unless explicitly set to another supported major. */
+function selectedMajor(env = process.env) {
+  const raw = env.TEST_DB_PG_MAJOR;
+  if (raw === undefined || raw === "") return EXPECTED.defaultMajor;
+  const major = /^\d{2}$/.test(raw) ? Number(raw) : NaN;
+  if (!EXPECTED.supportedMajors.includes(major)) {
+    throw new TestDbSafetyError(`TEST_DB_PG_MAJOR must be one of ${EXPECTED.supportedMajors.join(", ")}`);
+  }
+  return major;
 }
 
 const sha256 = (value) => crypto.createHash("sha256").update(value).digest("hex");
@@ -79,7 +94,8 @@ function validateProvisioningEnv(env) {
 }
 
 /** Pure check of `docker inspect` output against this project's container. */
-function verifyContainerInspect(inspect, { containerId, token }) {
+function verifyContainerInspect(inspect, { containerId, token }, env = process.env) {
+  const major = selectedMajor(env);
   const labels = inspect?.Config?.Labels ?? {};
   const binding = inspect?.HostConfig?.PortBindings?.["5432/tcp"];
   if (inspect?.Id !== containerId) throw new TestDbSafetyError("container id does not match");
@@ -90,7 +106,10 @@ function verifyContainerInspect(inspect, { containerId, token }) {
   if (!Array.isArray(binding) || binding.length !== 1 || binding[0].HostIp !== EXPECTED.host || binding[0].HostPort !== EXPECTED.publishedPort) {
     throw new TestDbSafetyError("container port binding is not 127.0.0.1:55432");
   }
-  if (!String(inspect.Config?.Image ?? "").startsWith(EXPECTED.imagePrefix)) throw new TestDbSafetyError("container image is not PostgreSQL 17");
+  const image = String(inspect.Config?.Image ?? "");
+  if (!new RegExp(`^postgres:${major}(\\.\\d+)?-alpine$`).test(image)) {
+    throw new TestDbSafetyError(`container image is not PostgreSQL ${major} (alpine)`);
+  }
 }
 
 function verifyContainer(provisioning) {
@@ -132,12 +151,13 @@ function createPrismaService(url) {
   return new PrismaService({ datasources: { db: { url } } });
 }
 
-async function verifyDatabaseIdentity(prisma, parsed, provisioning) {
+async function verifyDatabaseIdentity(prisma, parsed, provisioning, env = process.env) {
+  const major = selectedMajor(env);
   const [row] = await prisma.$queryRaw`SELECT current_database() AS db, current_user AS usr, inet_server_port() AS port, current_setting('server_version_num')::int AS ver`;
   if (row.db !== parsed.database) throw new TestDbSafetyError("connected database name differs from the URL");
   if (row.usr !== EXPECTED.user) throw new TestDbSafetyError("connected user differs from the expected test user");
   if (Number(row.port) !== EXPECTED.serverPort) throw new TestDbSafetyError("server is not listening on the container's port 5432");
-  if (Math.floor(Number(row.ver) / 10000) !== EXPECTED.majorVersion) throw new TestDbSafetyError("server is not PostgreSQL 17");
+  if (Math.floor(Number(row.ver) / 10000) !== major) throw new TestDbSafetyError(`server is not PostgreSQL ${major}`);
   let marker;
   try {
     marker = await prisma.$queryRaw`SELECT token FROM test_harness.provision`;
@@ -249,15 +269,26 @@ async function openTestDatabase() {
   };
 }
 
-async function migrate() {
+/**
+ * Runs `prisma migrate deploy` + `status` against the verified disposable database.
+ * Default: the database must be empty (fresh-schema run). With { restored: true } (CLI: `migrate --restored`) the
+ * database may contain rows, but ONLY after the full identity proof (URL shape, project container label and token
+ * hash, loopback port binding, live server identity and major, provisioning marker). The target is never taken from
+ * DATABASE_URL or .env files, and the subprocess runs in an empty temporary directory with only the approved URL.
+ */
+async function migrate({ restored = false } = {}) {
   const { parsed, provisioning } = await establishSafeTarget();
   const prisma = createPrismaService(parsed.url);
   try {
     await prisma.$connect();
     await verifyDatabaseIdentity(prisma, parsed, provisioning);
     const existing = (await publicTables(prisma)).filter((t) => t !== "_prisma_migrations");
-    const filled = await nonEmptyTables(prisma, existing);
-    if (filled.length) throw new TestDbSafetyError("refusing to migrate: database already contains rows");
+    if (!restored) {
+      const filled = await nonEmptyTables(prisma, existing);
+      if (filled.length) throw new TestDbSafetyError("refusing to migrate: database already contains rows (use --restored only for a restored backup)");
+    } else if (existing.length === 0) {
+      throw new TestDbSafetyError("--restored needs a database that was restored from a backup (no tables found)");
+    }
   } finally {
     await prisma.$disconnect();
   }
@@ -285,6 +316,7 @@ async function migrate() {
 
 module.exports = {
   EXPECTED,
+  selectedMajor,
   TestDbSafetyError,
   parseTestDatabaseUrl,
   validateProvisioningEnv,
@@ -297,7 +329,7 @@ module.exports = {
 };
 
 if (require.main === module && process.argv[2] === "migrate") {
-  migrate().catch((error) => {
+  migrate({ restored: process.argv.includes("--restored") }).catch((error) => {
     console.error(error instanceof Error ? error.message : "migration failed");
     process.exit(1);
   });

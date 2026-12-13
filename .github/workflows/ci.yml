@@ -34,9 +34,14 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
 
   database:
-    name: Real PostgreSQL 17 regression suite
+    name: Real PostgreSQL ${{ matrix.image-tag }} regression suite
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 17 is the long-standing default; 18.7 matches the production server. Each tag is selected explicitly.
+        image-tag: ["17.12-alpine", "18.7-alpine"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -50,6 +55,8 @@ jobs:
       # 127.0.0.1:55432, provisioning marker). It holds no production data and no production credentials.
       - name: Provision disposable PostgreSQL
         run: bash scripts/test-db/up.sh --github-env
+        env:
+          TEST_DB_IMAGE_TAG: ${{ matrix.image-tag }}
       - name: Apply every migration to the empty database
         run: npm run test:db:migrate
       - name: Run the database suite

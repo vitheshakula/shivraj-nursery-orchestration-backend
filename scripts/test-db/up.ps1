@@ -1,4 +1,5 @@
 # Provisions the disposable PostgreSQL used by the real-database tests.
+# Default is PostgreSQL 17. PostgreSQL 18 only on request: . .\scripts\test-db\up.ps1 -ImageTag 18.7-alpine
 #
 # Dot-source it so the three TEST_* variables stay in your shell session:
 #     . .\scripts\test-db\up.ps1
@@ -15,11 +16,14 @@ $User = 'nursery_test_user'
 $LabelKey = 'nursery.shivraj.test-db'
 $HashKey = 'nursery.shivraj.test-db.token-sha256'
 
-# Never switch PostgreSQL major version silently: Neon runs 17.
-if ($ImageTag -notmatch '^17(\.\d+)?-alpine$') {
-    throw "ImageTag must be a PostgreSQL 17 alpine tag (for example 17.12-alpine or 17-alpine)."
+# Never switch PostgreSQL major version silently: 17 is the default; 18 only by naming an 18 tag explicitly.
+if ($ImageTag -notmatch '^(17|18)(\.\d+)?-alpine$') {
+    throw "ImageTag must be a PostgreSQL 17 or 18 alpine tag (for example 17.12-alpine or 18.7-alpine)."
 }
+$Major = [int]$ImageTag.Substring(0, 2)
 $Image = "postgres:$ImageTag"
+# PostgreSQL 18 images keep data under /var/lib/postgresql/18/docker, so the in-memory volume sits one level higher.
+$DataMount = if ($Major -ge 18) { '/var/lib/postgresql' } else { '/var/lib/postgresql/data' }
 
 function New-HexSecret {
     $bytes = New-Object byte[] 32
@@ -83,7 +87,7 @@ try {
             '-e', "POSTGRES_USER=$User",
             '-e', 'POSTGRES_PASSWORD',
             '-e', "POSTGRES_DB=$Db",
-            '--tmpfs', '/var/lib/postgresql/data',
+            '--tmpfs', $DataMount,
             $Image)) | Select-Object -First 1
 }
 finally {
@@ -102,7 +106,7 @@ try {
     if (-not $ready) { throw "PostgreSQL did not become ready within 60 seconds." }
 
     $version = (Invoke-Native @('docker', 'exec', $id, 'psql', '-U', $User, '-d', $Db, '-tAc', 'SHOW server_version')) | Select-Object -First 1
-    if ($version -notmatch '^17\.') { throw "Expected PostgreSQL 17, got '$version'." }
+    if ($version -notmatch "^$Major\.") { throw "Expected PostgreSQL $Major, got '$version'." }
 
     $sql = "CREATE SCHEMA test_harness; CREATE TABLE test_harness.provision (token text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()); INSERT INTO test_harness.provision (token) VALUES ('$token');"
     $null = Invoke-Native @('docker', 'exec', $id, 'psql', '-U', $User, '-d', $Db, '-v', 'ON_ERROR_STOP=1', '-c', $sql)
@@ -110,6 +114,7 @@ try {
     $env:TEST_DATABASE_URL = "postgresql://${User}:${password}@127.0.0.1:${Port}/${Db}"
     $env:TEST_DB_TOKEN = $token
     $env:TEST_DB_CONTAINER_ID = $id
+    $env:TEST_DB_PG_MAJOR = "$Major"
     Write-Host "Test database ready: container $($id.Substring(0, 12)), PostgreSQL $version, 127.0.0.1:$Port/$Db (variables set for this session only)."
 }
 catch {
