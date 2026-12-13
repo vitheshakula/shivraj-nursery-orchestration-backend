@@ -14,7 +14,7 @@ moment. Items marked **UNVERIFIED** are facts about live infrastructure that thi
 | R2 bucket CORS | **UNVERIFIED** (section 9). |
 | Production migration status | **UNVERIFIED** (section 3 step 2). |
 | Production backups | **UNVERIFIED.** Treat as none until section 5 has been done once and a restore drill passed. |
-| Verified here | Node 22 build and default tests, all 15 migrations and the 226-test database suite on both PostgreSQL 17.12 and 18.7 (13 Dec 2026, local Docker), a 7-to-15 migration rehearsal on a restored PG 18.7 backup, the Docker image, the deploy guards, backup and restore on a disposable database. |
+| Verified here | Node 22 build and default tests, all 15 migrations and the 227-test database suite on both PostgreSQL 17.12 and 18.7 (13 Dec 2026, local Docker), a 7-to-15 migration rehearsal on a restored PG 18.7 backup, the Docker image, the deploy guards, backup and restore on a disposable database. |
 
 ### Owner checklist: establish the unknowns (read-only; no values need to be pasted anywhere)
 

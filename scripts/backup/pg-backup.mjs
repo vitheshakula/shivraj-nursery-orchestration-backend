@@ -73,12 +73,44 @@ export function checkTarget(conn, { confirmHost, allowTestDatabase }) {
 
 const redactor = (secrets) => (text) => secrets.filter(Boolean).reduce((t, s) => t.split(s).join("[redacted]"), String(text));
 
-function dockerArgs(conn, image, extra) {
-  const host = LOCAL_HOSTS.has(conn.host) ? "host.docker.internal" : conn.host;
-  return {
-    args: ["run", "--rm", "--add-host=host.docker.internal:host-gateway", ...extra, "-e", "PGHOST", "-e", "PGPORT", "-e", "PGUSER", "-e", "PGPASSWORD", "-e", "PGDATABASE", "-e", "PGSSLMODE", image],
-    env: { ...process.env, PGHOST: host, PGPORT: conn.port, PGUSER: conn.user, PGPASSWORD: conn.password, PGDATABASE: conn.database, PGSSLMODE: conn.sslmode },
-  };
+/**
+ * How the throwaway client container reaches the database.
+ *  - Remote host (Neon): ordinary outbound connection, unchanged.
+ *  - Loopback host: only the verified disposable container, by joining ITS network namespace (`--network container:<id>`)
+ *    and using its own 127.0.0.1:5432. `host.docker.internal` is never used: on native Linux it is the docker0 bridge,
+ *    which cannot reach a port published only on 127.0.0.1. The id is the one the harness verified (label, token hash,
+ *    127.0.0.1:55432 binding, image, running), so no other local database can be targeted.
+ *  - connect: false (decrypt/list only): no network at all.
+ */
+export function planDocker(conn, image, extra, { containerId, connect = true } = {}) {
+  const base = ["run", "--rm"];
+  const tail = ["-e", "PGHOST", "-e", "PGPORT", "-e", "PGUSER", "-e", "PGPASSWORD", "-e", "PGDATABASE", "-e", "PGSSLMODE", image];
+  const pgEnv = (host, port) => ({ ...process.env, PGHOST: host, PGPORT: port, PGUSER: conn.user, PGPASSWORD: conn.password, PGDATABASE: conn.database, PGSSLMODE: conn.sslmode });
+  if (!connect) return { args: [...base, "--network", "none", ...extra, ...tail], env: pgEnv("none.invalid", "5432") };
+  if (!LOCAL_HOSTS.has(conn.host)) return { args: [...base, ...extra, ...tail], env: pgEnv(conn.host, conn.port) };
+  if (!/^[0-9a-f]{64}$/.test(containerId ?? "")) throw new BackupError("A local database is reachable only through the verified disposable test container");
+  return { args: [...base, "--network", `container:${containerId}`, ...extra, ...tail], env: pgEnv("127.0.0.1", "5432") };
+}
+
+/** Returns the id of the harness-verified disposable container if `conn` is exactly its database; otherwise throws. */
+function verifiedContainerFor(conn) {
+  const { parsed, provisioning } = verifiedHarness();
+  const target = parseSource(parsed.url);
+  for (const k of ["host", "port", "user", "database", "password"]) {
+    if (String(conn[k]) !== String(target[k])) throw new BackupError("This local database is not the verified disposable test database");
+  }
+  return provisioning.containerId;
+}
+
+function verifiedHarness() {
+  // Reuse the project's own safety harness: exact URL shape, project container label and token, port binding.
+  if (!process.env.TEST_DATABASE_URL) throw new BackupError("A local database needs the disposable test database session (scripts/test-db/up.*)");
+  const harness = createRequire(import.meta.url)("../../test-support/test-db.js");
+  const parsed = harness.parseTestDatabaseUrl(process.env.TEST_DATABASE_URL);
+  const provisioning = harness.validateProvisioningEnv(process.env);
+  const inspect = JSON.parse(execFileSync("docker", ["inspect", provisioning.containerId], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }))[0];
+  harness.verifyContainerInspect(inspect, provisioning);
+  return { parsed, provisioning, harness };
 }
 
 const SUPPORTED_MAJORS = [17, 18];
@@ -135,8 +167,9 @@ export async function serverMajorOf(conn) {
 }
 
 /** Spawn a postgres client tool in a throwaway container. Resolves with its exit code and stderr. */
-function runTool(conn, tool, toolArgs, { stdin, stdout, interactive }) {
-  const { args, env } = dockerArgs(conn, image(), interactive ? ["-i"] : []);
+function runTool(conn, tool, toolArgs, { stdin, stdout, interactive, connect = true }) {
+  const containerId = connect && LOCAL_HOSTS.has(conn.host) ? verifiedContainerFor(conn) : undefined;
+  const { args, env } = planDocker(conn, image(), interactive ? ["-i"] : [], { containerId, connect });
   const child = spawn("docker", [...args, tool, ...toolArgs], { env, stdio: [stdin ? "pipe" : "ignore", stdout ? "pipe" : "ignore", "pipe"] });
   const redact = redactor([conn.password]);
   let stderr = "";
@@ -211,7 +244,7 @@ export async function verifyBackup(file, key, conn) {
   if (!fs.existsSync(manifestPath)) throw new BackupError("Manifest file is missing next to the backup");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   if (sha256File(file) !== manifest.sha256) throw new BackupError("Checksum does not match the manifest: the file changed after it was written");
-  const tool = runTool(conn, "pg_restore", ["--list"], { stdin: true, stdout: true, interactive: true });
+  const tool = runTool(conn, "pg_restore", ["--list"], { stdin: true, stdout: true, interactive: true, connect: false });
   let listing = "";
   tool.child.stdout.on("data", (d) => (listing += d));
   try {
@@ -259,14 +292,7 @@ export async function dumpBackup({ conn, key, outDir }) {
 }
 
 function disposableDestination() {
-  // Reuse the project's own safety harness: exact URL shape, project container label and token, port binding.
-  const require = createRequire(import.meta.url);
-  const harness = require("../../test-support/test-db.js");
-  const parsed = harness.parseTestDatabaseUrl(process.env.TEST_DATABASE_URL);
-  const provisioning = harness.validateProvisioningEnv(process.env);
-  const inspect = JSON.parse(execFileSync("docker", ["inspect", provisioning.containerId], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }))[0];
-  harness.verifyContainerInspect(inspect, provisioning);
-  return parseSource(parsed.url);
+  return parseSource(verifiedHarness().parsed.url);
 }
 
 export async function restoreIntoDisposable(file, key) {

@@ -36,3 +36,41 @@ test("a backup restores only into a server of the same major, with a client at l
   assert.throws(() => lib.assertRestoreCompatible({ dumpedMajor: 17, destinationMajor: 18, clientMajor: 18 }), /came from PostgreSQL 17/);
   assert.throws(() => lib.assertRestoreCompatible({ dumpedMajor: 18, destinationMajor: 18, clientMajor: 17 }), /older than the destination/);
 });
+
+const ID = "a".repeat(64);
+const local = (lib) => lib.parseSource("postgresql://nursery_test_user:pw@127.0.0.1:55432/nursery_test_main");
+const remote = (lib) => lib.parseSource("postgresql://u:pw@ep-example.neon.tech/neondb?sslmode=require");
+
+test("a loopback database is reached only by joining the verified container's network", async () => {
+  const lib = await load();
+  const { args, env } = lib.planDocker(local(lib), "postgres:18.7-alpine", ["-i"], { containerId: ID });
+  assert.deepEqual(args.slice(0, 4), ["run", "--rm", "--network", `container:${ID}`]);
+  assert.equal(env.PGHOST, "127.0.0.1");
+  assert.equal(env.PGPORT, "5432");
+  const text = args.join(" ");
+  assert.ok(!/host\.docker\.internal|host-gateway|--add-host|--network host|-p |--publish/.test(text), text);
+  assert.ok(!text.includes("pw"), "the password goes through the environment only");
+});
+
+test("a loopback database without a verified container id, or with a malformed one, is refused", async () => {
+  const lib = await load();
+  for (const bad of [undefined, "", "abc", "A".repeat(64), `${"a".repeat(63)};`, "a".repeat(65)]) {
+    assert.throws(() => lib.planDocker(local(lib), "postgres:18.7-alpine", [], { containerId: bad }), /verified disposable test container/, String(bad));
+  }
+});
+
+test("a remote database keeps the ordinary outbound path and ignores any container id", async () => {
+  const lib = await load();
+  const { args, env } = lib.planDocker(remote(lib), "postgres:18.7-alpine", [], { containerId: ID });
+  assert.ok(!args.includes("--network"), args.join(" "));
+  assert.equal(env.PGHOST, "ep-example.neon.tech");
+  assert.equal(env.PGSSLMODE, "require");
+});
+
+test("decrypt-and-list runs with no network at all", async () => {
+  const lib = await load();
+  for (const conn of [local(lib), remote(lib)]) {
+    const { args } = lib.planDocker(conn, "postgres:18.7-alpine", ["-i"], { connect: false });
+    assert.deepEqual(args.slice(2, 4), ["--network", "none"]);
+  }
+});

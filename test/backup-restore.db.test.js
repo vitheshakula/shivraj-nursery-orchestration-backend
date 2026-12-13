@@ -53,6 +53,8 @@ test("Backup and restore on the disposable database", { skip: skipReason() }, as
   const before = await tableCounts();
 
   let backup;
+  // Later tests depend on the first one; say so instead of failing with "cannot read properties of undefined".
+  const needBackup = () => assert.ok(backup?.file, "no backup exists: the first test (backup creation) failed, fix that failure first");
   await t.test("a backup is written encrypted, checksummed and self-verified", async () => {
     lib.checkTarget(conn, { confirmHost: "127.0.0.1", allowTestDatabase: true });
     backup = await lib.dumpBackup({ conn, key, outDir });
@@ -70,6 +72,7 @@ test("Backup and restore on the disposable database", { skip: skipReason() }, as
   });
 
   await t.test("verification passes on the intact file and fails on wrong key, damage or truncation", async () => {
+    needBackup();
     assert.equal((await lib.verifyBackup(backup.file, key, conn)).entries, backup.entries);
     await assert.rejects(lib.verifyBackup(backup.file, crypto.randomBytes(32), conn), /authentication/i);
 
@@ -95,6 +98,7 @@ test("Backup and restore on the disposable database", { skip: skipReason() }, as
   });
 
   await t.test("restoring into the disposable database reproduces every row and amount exactly", async () => {
+    needBackup();
     await db.prisma.$executeRawUnsafe(`TRUNCATE TABLE "LedgerEntry"`); // row triggers do not fire for TRUNCATE (documented limit)
     await db.prisma.$executeRawUnsafe(`UPDATE "Vendor" SET balance = 0`);
     await db.prisma.$executeRawUnsafe(`DELETE FROM "Plant"`);
@@ -114,6 +118,7 @@ test("Backup and restore on the disposable database", { skip: skipReason() }, as
   });
 
   await t.test("the destination guard refuses anything that is not the verified disposable database", async () => {
+    needBackup();
     const real = process.env.TEST_DATABASE_URL;
     try {
       for (const bad of [
@@ -145,8 +150,8 @@ test("Backup and restore on the disposable database", { skip: skipReason() }, as
       const wrong = { ...conn, password: "WRONG-PASSWORD-VALUE" };
       await assert.rejects(lib.dumpBackup({ conn: wrong, key, outDir: emptyDir }), (error) => {
         assert.ok(!error.message.includes("WRONG-PASSWORD-VALUE"), "password never appears in errors");
-        // The server-version probe now runs first and fails on a bad password before pg_dump starts.
-        return /pg_dump failed|Could not read the server version/.test(error.message);
+        // A local database is reachable only if it is exactly the verified disposable one, so wrong credentials are refused first.
+        return /not the verified disposable test database/.test(error.message);
       });
       assert.deepEqual(fs.readdirSync(emptyDir), [], "a failed backup removes its partial output");
     } finally {
